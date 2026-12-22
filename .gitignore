@@ -1,0 +1,10 @@
+**.idea/
+**.vscode/
+**target/
+**Cargo.lock
+**/*.rs.bk
+**.DS_Store
+**.claude/
+**docs/
+
+**.local/

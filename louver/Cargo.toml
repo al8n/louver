@@ -1,0 +1,20 @@
+[package]
+name = "louver"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+description = "Backend-agnostic typed query algebra (Filter, Comparison, OrderBy, Cursor) for Rust."
+keywords = ["query", "filter", "orderby", "cursor", "pagination"]
+categories = ["data-structures", "database", "no-std"]
+
+[features]
+default = ["std"]
+alloc = []
+std = []
+
+[lints]
+workspace = true
