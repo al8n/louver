@@ -1,0 +1,30 @@
+[package]
+name = "louver-sql"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/louver-sql"
+description = "louver's queries as SQL text with parameters, for any driver."
+keywords = ["louver", "query"]
+categories = ["database"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+default = ["std"]
+alloc = ["louver/alloc"]
+std = ["louver/std"]
+
+derive = ["dep:louver-derive"]
+
+[dependencies]
+louver = { workspace = true }
+louver-derive = { workspace = true, optional = true }
+
+[lints]
+workspace = true

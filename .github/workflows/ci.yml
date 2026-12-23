@@ -1,0 +1,167 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+  FLOOR: "1.100.0"
+
+# A push checks its own branch, whatever its name. A pull request is checked once more only when
+# it comes from a fork, whose pushes ran elsewhere.
+jobs:
+  fmt:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$FLOOR" --profile minimal --component rustfmt
+      - run: cargo "+$FLOOR" fmt --all --check
+
+  clippy:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$FLOOR" --profile minimal --component clippy
+      - run: cargo "+$FLOOR" clippy --workspace --all-targets --all-features
+
+  test:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    name: test (${{ matrix.toolchain }}, ${{ matrix.profile }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: ["1.100.0", stable]
+        profile: [test, release]
+    env:
+      RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - run: cargo test --workspace --all-features --no-fail-fast --profile ${{ matrix.profile }}
+      # The tiers without std, whose unit tests run on a host all the same.
+      - run: cargo test -p louver-model --no-default-features --profile ${{ matrix.profile }}
+        if: ${{ !cancelled() }}
+      - run: cargo test -p louver-model --no-default-features --features alloc --profile ${{ matrix.profile }}
+        if: ${{ !cancelled() }}
+      - run: cargo test -p louver --no-default-features --profile ${{ matrix.profile }}
+        if: ${{ !cancelled() }}
+      - run: cargo test -p louver --no-default-features --features alloc --profile ${{ matrix.profile }}
+        if: ${{ !cancelled() }}
+
+  features:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$FLOOR" --profile minimal
+      - run: cargo install cargo-hack --locked
+      - run: >
+          cargo "+$FLOOR" hack check --workspace --exclude louver-testkit --exclude no-heap
+          --feature-powerset --exclude-features default --lib
+
+  no-std:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_BUILD_TARGET: thumbv6m-none-eabi
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: echo "RUSTUP_TOOLCHAIN=$FLOOR" >> "$GITHUB_ENV"
+      - run: rustup toolchain install "$FLOOR" --profile minimal --target "$CARGO_BUILD_TARGET"
+      - run: cargo build -p louver --no-default-features
+      - run: cargo build -p louver --no-default-features --features alloc,derive
+        if: ${{ !cancelled() }}
+      - run: cargo build -p louver-sql --no-default-features --features alloc
+        if: ${{ !cancelled() }}
+      # The libraries compile whether they need a heap or not. This links without one.
+      - run: cargo build -p no-heap
+        if: ${{ !cancelled() }}
+
+  wasm32:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_BUILD_TARGET: wasm32-unknown-unknown
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: echo "RUSTUP_TOOLCHAIN=$FLOOR" >> "$GITHUB_ENV"
+      - run: rustup toolchain install "$FLOOR" --profile minimal --target "$CARGO_BUILD_TARGET"
+      - run: cargo build -p louver --no-default-features
+      - run: cargo build -p louver --no-default-features --features alloc
+        if: ${{ !cancelled() }}
+      - run: cargo build -p louver -p louver-sql
+        if: ${{ !cancelled() }}
+
+  # Every program that must not compile, every fault that a test must see, and every other test
+  # of the testkit that needs a tool. The words of a message are one compiler's: the floor's.
+  cases:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: echo "RUSTUP_TOOLCHAIN=$FLOOR" >> "$GITHUB_ENV"
+      - run: rustup toolchain install "$FLOOR" --profile minimal
+      - run: sqlite3 --version
+      - run: cargo test -p louver-testkit --no-fail-fast -- --ignored --nocapture
+
+  tree:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: echo "RUSTUP_TOOLCHAIN=$FLOOR" >> "$GITHUB_ENV"
+      - name: the manifest's floor is the one of this file
+        run: grep "^rust-version = \"${FLOOR%.*}\"$" Cargo.toml
+      - run: rustup toolchain install "$FLOOR" --profile minimal
+      - run: bash ci/tree.sh
+
+  # The compiler that docs.rs uses, so not a pinned one.
+  docs:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: nightly
+      RUSTDOCFLAGS: --cfg docsrs -D warnings
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install nightly --profile minimal
+      - run: cargo doc --workspace --exclude no-heap --no-deps --all-features
