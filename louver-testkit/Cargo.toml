@@ -1,0 +1,18 @@
+[package]
+name = "louver-testkit"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+description = "What louver's crates are tested with."
+publish = false
+
+[dependencies]
+louver = { workspace = true, features = ["std"] }
+packvec = { workspace = true, features = ["std"] }
+
+[lints.rust]
+unsafe_code = "deny"
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(docsrs)'] }
