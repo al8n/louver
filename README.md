@@ -1,19 +1,24 @@
 # louver
 
-Backend-agnostic, typed query algebra (`Filter`, `Comparison`, `OrderBy`, `Cursor`) for Rust.
+Typed queries over your own Rust structs: filter, order and page them, in memory or in a database.
 
-> **Status:** Early architecture and design stage (`0.0.0`).
+> **Status:** early development. Nothing is published, and the crates are being filled: this page says what they are for.
 
-## Overview
+- **One meaning everywhere.** A filter keeps the same rows in memory and in SQL, nulls included.
+- **Only what makes sense.** A member has the operators of its type, and a wrong question does not compile.
+- **Safe to open to clients.** A request passes limits and a policy before anything runs, and an entity's guard goes with
+  every query that reads it.
+- **Pages that do not drift.** A page ends in a token that holds a position, not an offset.
+- **No driver, no runtime.** `louver-sql` makes text and parameters; a small adapter runs them.
+- **`no_std`.** With `std`, with `alloc`, or, for the types alone, without a heap.
 
-`louver` separates **row filtering, ordering, and keyset pagination** from transport wire formats and storage engines:
+| Crate | Holds |
+|---|---|
+| `louver` | filters, orders, pages, policies and guards, and their answers in memory |
+| `louver-sql`, `louver-rusqlite` | the same as SQL for SQLite, and the adapter for rusqlite |
+| `louver-derive`, `louver-codegen`, `louver-model` | the derives, the items they make, and the rules for names |
 
-- **`no_std`-first core (`alloc` / `std` independent tiers):** composable typed filter primitives, field comparison expressions, multi-key ordering, and opaque keyset cursors — with zero storage-engine dependencies.
-- **Dual front end:**
-  - Standalone Rust `#[derive(...)]` macros (no schema file required);
-  - Schema-first code generation layered on [`smear-codegen`](https://github.com/al8n/smear) alongside [`grost`](https://github.com/al8n/grost) (`Selector` column projection + `Groto`/`Json` codecs).
-- **Zero-dependency in-memory evaluation:** evaluate `Filter` predicates and `OrderBy` comparators directly against in-memory Rust slices and iterators.
-- **Sans-I/O backend compilers (planned):** compile the exact same typed query AST into dialect-aware SQL (`rusqlite` / `sqlx`), full-text (`tantivy`), vector-store, document-store, or GraphQL input representations.
+louver needs Rust 1.100 or later.
 
 ## License
 
