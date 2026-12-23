@@ -1,0 +1,24 @@
+[package]
+name = "louver-model"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/louver-model"
+description = "The words and rules of louver: operators, the neutral model of an entity, the names it gives, and louver's inputs as plain facts."
+keywords = ["louver", "query"]
+categories = ["database"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+default = ["std"]
+alloc = []
+std = []
+
+[lints]
+workspace = true

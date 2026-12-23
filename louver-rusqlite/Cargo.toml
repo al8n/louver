@@ -1,0 +1,26 @@
+[package]
+name = "louver-rusqlite"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+documentation = "https://docs.rs/louver-rusqlite"
+description = "Runs louver's SQL on rusqlite."
+keywords = ["louver", "query"]
+categories = ["database"]
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[features]
+bundled = ["rusqlite/bundled"]
+
+[dependencies]
+louver-sql = { workspace = true, features = ["std"] }
+rusqlite = { workspace = true }
+
+[lints]
+workspace = true
