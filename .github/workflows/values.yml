@@ -1,0 +1,68 @@
+name: Values
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: values-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  thirty-two-bits:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: "1.100.0"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target i686-unknown-linux-gnu
+      - run: sudo apt-get update && sudo apt-get install --yes gcc-multilib
+      - run: cargo test -p louver --lib --target i686-unknown-linux-gnu
+      - run: cargo test -p louver --lib --target i686-unknown-linux-gnu --release
+
+  # On a target without pointer-wide atomics packvec shares no storage, and what does not fit into
+  # its handle has to be an error, never a panic. Its own switch for tests shows that here.
+  no-shared-storage:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: "1.100.0"
+      RUSTFLAGS: -D warnings --cfg packvec_no_atomic
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal
+      - run: cargo test -p louver --lib --no-default-features --features alloc
+      - run: cargo test -p louver --lib
+      - run: cargo test -p louver-testkit --test values
+
+  # Stored numbers are the same bytes on a machine that keeps its own the other way round.
+  big-endian:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: nightly
+      RUSTFLAGS: ""
+      TARGET: s390x-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install nightly --allow-downgrade --profile minimal --component miri,rust-src
+      - run: cargo miri setup --target "$TARGET"
+      - run: cargo miri test -p louver --lib --no-default-features --target "$TARGET" -- every_vector_is_written_and_read
+      - run: cargo miri test -p louver --lib --target "$TARGET" -- every_vector_is_written_and_read
