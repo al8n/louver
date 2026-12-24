@@ -1,0 +1,64 @@
+name: SQL
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sql-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # The SQL for SQLite against an evaluator that knows three values and no SQL. Each flag puts one
+  # error back, which the same run then has to see.
+  sqlite:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    name: ${{ matrix.script }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - script: diff.py
+            flags: >-
+              --old-ends-with --fold-first --row-value-always --hex-without-cast --bare-key
+              --one-way --no-nulls-after --engine-nulls
+          - script: relations.py
+            flags: >-
+              --no-guard --not-exists --not-in --bare --first-part --count-entries
+              --count-one-part --no-collation --bare-set --guard-outside --open-join
+    defaults:
+      run:
+        working-directory: louver-testkit/sql
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: SQLite is 3.41 or later
+        run: |
+          python3 -c '
+          import sqlite3, sys
+          print("Python", sys.version, "with SQLite", sqlite3.sqlite_version)
+          sys.exit(sqlite3.sqlite_version_info < (3, 41))'
+      - name: Every answer is the evaluator's
+        run: python3 ${{ matrix.script }}
+      - name: Every error that is put back is seen
+        env:
+          FLAGS: ${{ matrix.flags }}
+        run: |
+          for flag in $FLAGS; do
+            if python3 ${{ matrix.script }} "$flag" > out.txt 2>&1; then
+              echo "::error::$flag is not seen"
+              exit 1
+            fi
+            if ! grep -E 'wrong: [1-9]' out.txt; then
+              echo "::error::$flag fails in another way"
+              tail -n 20 out.txt
+              exit 1
+            fi
+            echo "$flag is seen"
+          done
