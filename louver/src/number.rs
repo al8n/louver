@@ -1,0 +1,377 @@
+use crate::holds::log2_of_power;
+use core::{
+  cmp::Ordering::{self, Equal, Greater, Less},
+  fmt,
+};
+use vitrina::View;
+
+#[cfg(test)]
+mod tests;
+
+/// An integer of any width, read where it lies: the least significant limb first, in two's
+/// complement.
+///
+/// `Sync`, since whoever borrows a number may be held across an `.await`.
+pub trait Limbs: Sync {
+  /// Whether it is below zero.
+  fn negative(&self) -> bool;
+
+  /// How many limbs it has. Above them its sign repeats, so it needs none for the sign alone.
+  fn limbs(&self) -> usize;
+
+  /// The limb at `i`, which is below `limbs()`.
+  fn limb(&self, i: usize) -> u64;
+}
+
+impl Limbs for u128 {
+  fn negative(&self) -> bool {
+    false
+  }
+
+  fn limbs(&self) -> usize {
+    2
+  }
+
+  fn limb(&self, i: usize) -> u64 {
+    (*self >> (64 * i)) as u64
+  }
+}
+
+/// `coefficient / 10^scale`, borrowed. Two are compared by value: 1.0 is 1.00.
+#[derive(Clone, Copy, View)]
+pub struct Number<'a> {
+  #[view(skip(get))]
+  repr: Repr<'a>,
+  /// The digits after the point.
+  #[view(get(const), with(const, rename = over, doc = "The same coefficient over `10^scale`."))]
+  scale: u32,
+}
+
+#[derive(Clone, Copy)]
+enum Repr<'a> {
+  Small(i128),
+  /// Big-endian. `turned`: the top bit is turned, as in a column.
+  Bytes {
+    be: &'a [u8],
+    negative: bool,
+    turned: bool,
+  },
+  Wide(&'a dyn Limbs),
+}
+
+impl Repr<'_> {
+  fn negative(&self) -> bool {
+    match self {
+      Self::Small(v) => *v < 0,
+      Self::Bytes { negative, .. } => *negative,
+      Self::Wide(w) => w.negative(),
+    }
+  }
+
+  fn limbs(&self) -> usize {
+    match self {
+      Self::Small(_) => 2,
+      Self::Bytes { be, .. } => be.len().div_ceil(8),
+      Self::Wide(w) => w.limbs(),
+    }
+  }
+
+  /// The limb at `i`; above the top the sign repeats.
+  fn limb(&self, i: usize) -> u64 {
+    let sign = if self.negative() { u64::MAX } else { 0 };
+    match self {
+      _ if i >= self.limbs() => sign,
+      Self::Small(v) => (*v >> (64 * i)) as u64,
+      Self::Wide(w) => w.limb(i),
+      Self::Bytes { be, turned, .. } => {
+        let mut out = sign.to_le_bytes();
+        for (o, (at, b)) in out.iter_mut().zip(be.iter().rev().enumerate().skip(8 * i)) {
+          *o = if *turned && at + 1 == be.len() {
+            b ^ 0x80
+          } else {
+            *b
+          }
+        }
+        u64::from_le_bytes(out)
+      }
+    }
+  }
+
+  /// Whether every bit from `from` upward is the sign's.
+  fn is_sign_from(&self, from: u64) -> bool {
+    let sign = if self.negative() { u64::MAX } else { 0 };
+    let (first, bit) = ((from / 64) as usize, from % 64);
+    (first..self.limbs()).all(|i| {
+      let l = self.limb(i) ^ sign;
+      if i == first { l >> bit == 0 } else { l == 0 }
+    })
+  }
+}
+
+/// The coefficient without its sign, the least significant limb first.
+struct Magnitude<'a> {
+  of: Repr<'a>,
+  limbs: usize,
+  negative: bool,
+  low: usize,
+}
+
+impl<'a> Magnitude<'a> {
+  fn new(of: Repr<'a>) -> Self {
+    // One limb more below zero: -2^(64 n) may be lent as n limbs of zeros, and its size has n + 1.
+    let limbs = of.limbs() + of.negative() as usize;
+    Self {
+      limbs,
+      negative: of.negative(),
+      low: (0..limbs).find(|i| of.limb(*i) != 0).unwrap_or(limbs),
+      of,
+    }
+  }
+
+  /// `!x + 1` where it is negative: zeros up to the lowest limb that is not, its negation there,
+  /// the bits turned above.
+  fn limb(&self, i: usize) -> u64 {
+    let l = if i < self.limbs {
+      self.of.limb(i)
+    } else {
+      return 0;
+    };
+    if !self.negative {
+      l
+    } else if i > self.low {
+      !l
+    } else {
+      l.wrapping_neg()
+    }
+  }
+
+  fn bits(&self) -> u64 {
+    (0..self.limbs)
+      .rev()
+      .find_map(|i| {
+        let l = self.limb(i);
+        (l != 0).then(|| 64 * i as u64 + 64 - l.leading_zeros() as u64)
+      })
+      .unwrap_or(0)
+  }
+
+  /// Whether it is below `10^k`, known from the bits alone.
+  fn is_short_of(&self, k: u32) -> bool {
+    self.bits() <= log2_of_power(k)
+  }
+
+  /// Divides by `10^k` and hands the quotient over, its top limb first. Tells whether nothing was
+  /// left. No heap: a frame for each 152 digits.
+  fn divide(&self, k: u32, each: &mut dyn FnMut(u64)) -> bool {
+    if k == 0 {
+      (0..self.limbs).rev().for_each(|i| each(self.limb(i)));
+      return true;
+    }
+    let (mut by, mut rest, mut left) = ([1u64; 8], [0u64; 8], k);
+    for b in &mut by {
+      let digits = left.min(19);
+      *b = 10u64.pow(digits);
+      left -= digits
+    }
+    let whole = self.divide(left, &mut |mut limb| {
+      for (r, b) in rest.iter_mut().zip(by).take_while(|s| s.1 > 1) {
+        let v = ((*r as u128) << 64) | limb as u128;
+        limb = (v / b as u128) as u64;
+        *r = (v % b as u128) as u64
+      }
+      each(limb)
+    });
+    whole && rest == [0; 8]
+  }
+
+  /// This over `10^k`, against another as it is.
+  fn cmp_over(&self, k: u32, other: &Magnitude<'_>) -> Ordering {
+    if self.is_short_of(k) {
+      return if other.bits() > 0 {
+        Less
+      } else if self.bits() > 0 {
+        Greater
+      } else {
+        Equal
+      };
+    }
+    if (self.limbs..other.limbs).any(|i| other.limb(i) != 0) {
+      return Less;
+    }
+    let (mut order, mut i) = (Equal, self.limbs);
+    let whole = self.divide(k, &mut |q| {
+      i -= 1;
+      order = order.then(q.cmp(&other.limb(i)))
+    });
+    order.then(if whole { Equal } else { Greater })
+  }
+}
+
+impl<'a> Number<'a> {
+  /// An integer.
+  pub const fn int(v: i128) -> Self {
+    Self {
+      repr: Repr::Small(v),
+      scale: 0,
+    }
+  }
+
+  /// An integer of any width.
+  pub fn wide(v: &'a dyn Limbs) -> Self {
+    Self::new(Repr::Wide(v))
+  }
+
+  /// Big-endian bytes in two's complement, or, if `turned`, as a column has them.
+  pub(crate) fn from_be(be: &'a [u8], signed: bool, turned: bool) -> Self {
+    Self::new(Repr::Bytes {
+      be,
+      negative: signed && be.first().is_some_and(|b| (b >> 7 == 1) != turned),
+      turned,
+    })
+  }
+
+  /// What fits 128 bits takes the short way, whatever the width of its type.
+  fn new(repr: Repr<'a>) -> Self {
+    Self {
+      repr: if repr.is_sign_from(127) {
+        Repr::Small((((repr.limb(1) as u128) << 64) | repr.limb(0) as u128) as i128)
+      } else {
+        repr
+      },
+      scale: 0,
+    }
+  }
+
+  /// The coefficient, if it fits an `i128`. A wider one is read by its limbs.
+  pub const fn coefficient(&self) -> Option<i128> {
+    match self.repr {
+      Repr::Small(v) => Some(v),
+      _ => None,
+    }
+  }
+
+  /// The value, if it is whole and fits an `i128`.
+  pub fn integer(&self) -> Option<i128> {
+    let (negative, v) = self.whole().ok()?;
+    if negative {
+      0i128.checked_sub_unsigned(v)
+    } else {
+      v.try_into().ok()
+    }
+  }
+
+  /// The sign and the size of a whole number, up to 2^128 - 1.
+  pub(crate) fn whole(&self) -> Result<(bool, u128), crate::BadValue> {
+    let m = Magnitude::new(self.repr);
+    if m.bits() > 0 && self.scale > 0 && m.is_short_of(self.scale) {
+      return Err(crate::BadValue::Finer);
+    }
+    let (mut v, mut over) = (0u128, false);
+    let whole = m.bits() == 0
+      || m.divide(self.scale, &mut |q| {
+        over |= v >> 64 != 0;
+        v = (v << 64) | q as u128
+      });
+    if !whole {
+      Err(crate::BadValue::Finer)
+    } else if over {
+      Err(crate::BadValue::Range)
+    } else {
+      Ok((m.negative && v > 0, v))
+    }
+  }
+
+  /// Whether it lies within so many bits, and within so many digits. Its scale is not looked at.
+  pub(crate) fn is_within(&self, signed: bool, bits: u32, digits: Option<u32>) -> bool {
+    let within = match (signed, bits) {
+      (true, 0) => Magnitude::new(self.repr).bits() == 0,
+      (true, n) => self.repr.is_sign_from(n as u64 - 1),
+      (false, n) => !self.repr.negative() && self.repr.is_sign_from(n as u64),
+    };
+    within
+      && digits.is_none_or(|p| {
+        let m = Magnitude::new(self.repr);
+        m.is_short_of(p) || {
+          let mut any = 0;
+          m.divide(p, &mut |q| any |= q);
+          any == 0
+        }
+      })
+  }
+}
+
+/// Its coefficient, without the scale.
+impl Limbs for Number<'_> {
+  fn negative(&self) -> bool {
+    self.repr.negative()
+  }
+
+  fn limbs(&self) -> usize {
+    self.repr.limbs()
+  }
+
+  fn limb(&self, i: usize) -> u64 {
+    self.repr.limb(i)
+  }
+}
+
+impl Ord for Number<'_> {
+  fn cmp(&self, other: &Self) -> Ordering {
+    if self.scale < other.scale {
+      return other.cmp(self).reverse();
+    }
+    let k = self.scale - other.scale;
+    if let (Repr::Small(a), Repr::Small(b)) = (self.repr, other.repr) {
+      if k == 0 {
+        return a.cmp(&b);
+      }
+      if let Some(p) = 10i128.checked_pow(k) {
+        return a
+          .div_euclid(p)
+          .cmp(&b)
+          .then(if a.rem_euclid(p) == 0 { Equal } else { Greater });
+      }
+    }
+    match (self.repr.negative(), other.repr.negative()) {
+      (true, false) => Less,
+      (false, true) => Greater,
+      _ if k == 0 => {
+        let top = self.repr.limbs().max(other.repr.limbs());
+        let mut each = (0..top)
+          .rev()
+          .map(|i| self.repr.limb(i).cmp(&other.repr.limb(i)));
+        each.find(|o| *o != Equal).unwrap_or(Equal)
+      }
+      (negative, _) => {
+        let o = Magnitude::new(self.repr).cmp_over(k, &Magnitude::new(other.repr));
+        if negative { o.reverse() } else { o }
+      }
+    }
+  }
+}
+
+impl PartialOrd for Number<'_> {
+  fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+    Some(self.cmp(other))
+  }
+}
+
+impl PartialEq for Number<'_> {
+  fn eq(&self, other: &Self) -> bool {
+    self.cmp(other) == Equal
+  }
+}
+
+impl Eq for Number<'_> {}
+
+impl fmt::Debug for Number<'_> {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    f.write_str("Number(..)")
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub use owned::{BadNumber, Fit, NumberBuf};
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+mod owned;
