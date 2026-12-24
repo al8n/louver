@@ -5,13 +5,13 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 description = "What louver's crates are tested with."
 publish = false
 
 [dependencies]
 louver = { workspace = true, features = ["std"] }
 packvec = { workspace = true, features = ["std"] }
+vitrina = { workspace = true, features = ["derive", "std"] }
 
 [lints.rust]
 unsafe_code = "deny"
