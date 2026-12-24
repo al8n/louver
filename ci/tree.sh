@@ -3,8 +3,10 @@
 # that no driver, runtime or parser gets there unseen. A new dependency adds its name here.
 set -euo pipefail
 
-tools="louver-model louver-codegen louver-derive proc-macro2 quote syn unicode-ident"
-core="louver packvec typenum vitrina cower rustversion"
+view="vitrina vitrina-derive vitrina-grammar vitrina-codegen cower rustversion heck proc-macro2 quote syn
+  unicode-ident"
+tools="louver-model louver-codegen louver-derive $view"
+core="louver packvec typenum"
 bad=0
 
 # <crate> <the crates that may stand in its tree>
@@ -25,7 +27,7 @@ tree() {
   done
 }
 
-tree louver-model
+tree louver-model $view
 tree louver-codegen $tools
 tree louver-derive $tools
 tree louver $tools $core

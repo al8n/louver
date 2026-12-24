@@ -26,7 +26,7 @@ derive = ["dep:louver-derive"]
 louver-derive = { workspace = true, optional = true }
 louver-model = { workspace = true }
 packvec = { workspace = true }
-vitrina = { workspace = true }
+vitrina = { workspace = true, features = ["derive"] }
 
 [lints]
 workspace = true

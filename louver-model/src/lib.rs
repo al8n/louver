@@ -9,3 +9,36 @@ extern crate alloc as std;
 
 #[cfg(any(feature = "std", test))]
 extern crate std;
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+mod error;
+mod facts;
+#[cfg(all(test, any(feature = "std", feature = "alloc")))]
+mod fixture;
+#[cfg(any(feature = "std", feature = "alloc"))]
+mod model;
+#[cfg(any(feature = "std", feature = "alloc"))]
+mod names;
+mod words;
+
+pub use facts::{Input, InputEnum, InputField, Of, SharedOf, WORDS, inputs};
+pub use words::{
+  CompositeSort, EntitySort, NullPlace, Ops, Place, PolicyWord, Role, Skip, Sort, Store,
+};
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
+pub use {
+  error::{
+    DerivedError, EmptyUniqueError, FoldedError, GuardWordError, KeyPartsError, KeySizeError,
+    MisplacedError, ModelError, NameError, NoFilterError, NoMemberError, NoNumberError,
+    NoValueError, NullKeyError, OneFieldError, PairsError, RepeatedError, SameNumberError,
+    SkippedError, SortPathError, TwiceError, UnstoredError,
+  },
+  model::{
+    Access, AskedAs, BackTie, CatchAll, CompositeShape, Definition, EnumModel, EnumValue, Guarding,
+    JoinTie, ManyShape, Member, MethodsAccess, Model, Pair, ReferenceTie, ReferencesTie, Relation,
+    Shape, Tie, Words,
+  },
+  names::{Names, Options, Pick, SharedPick, key_type, names, pick, pick_relation, snake},
+};
