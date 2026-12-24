@@ -5,7 +5,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 documentation = "https://docs.rs/louver"
 description = "Typed queries over your own structs: filter, order and page, in memory or in a database."
 keywords = ["query", "filter", "orderby", "cursor", "pagination"]

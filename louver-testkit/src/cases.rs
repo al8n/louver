@@ -15,18 +15,25 @@ use std::{
   path::{Path, PathBuf},
   process::Command,
 };
+use vitrina::View;
+
+#[cfg(test)]
+mod tests;
 
 /// One line of a header.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, View)]
+#[view(new(vis = pub(crate)))]
 pub struct Case {
   /// The name that `cfg` is given.
-  pub name: String,
+  #[view(new(into))]
+  name: String,
   /// How it fails.
-  pub fails: Fails,
+  fails: Fails,
 }
 
 /// How a case fails.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[vitrina::variants(prefix = Fails)]
+#[derive(Clone, Debug, PartialEq, Eq, View)]
 pub enum Fails {
   /// It does not compile.
   Compiling {
@@ -40,12 +47,12 @@ pub enum Fails {
 }
 
 /// What [`check`] found.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, View)]
 pub struct Report {
   /// How many cases were tried.
-  pub cases: usize,
+  cases: usize,
   /// Every case that did not fail as its header says, and every header that does not fit its file.
-  pub wrong: Vec<String>,
+  wrong: Vec<String>,
 }
 
 /// Reads a file's header, and holds it against the names that the file uses.
@@ -72,13 +79,12 @@ pub fn cases(source: &str) -> Result<Vec<Case>, String> {
       .map(str::to_owned);
     let fails = match (name.starts_with("fault_"), how == "fails when run") {
       (true, true) => Fails::Running,
-      (false, false) if code.is_some() || words.is_some() => Fails::Compiling { code, words },
+      (false, false) if code.is_some() || words.is_some() => {
+        Fails::Compiling(FailsCompiling::new(code, words))
+      }
       _ => return Err(silent()),
     };
-    found.push(Case {
-      name: name.to_owned(),
-      fails,
-    });
+    found.push(Case::new(name, fails));
   }
   let is_word = |c: char| c.is_ascii_alphanumeric() || c == '_';
   let code = source.lines().filter(|l| !l.starts_with("//!"));
@@ -98,8 +104,8 @@ pub fn cases(source: &str) -> Result<Vec<Case>, String> {
 }
 
 /// Whether the compiler's answer is the one that the header names.
-pub fn judge(case: &Case, compiled: bool, said: &str) -> Result<(), String> {
-  let Fails::Compiling { code, words } = &case.fails else {
+fn judge(case: &Case, compiled: bool, said: &str) -> Result<(), String> {
+  let Fails::Compiling(FailsCompiling { code, words }) = &case.fails else {
     return if compiled {
       Ok(())
     } else {
@@ -245,87 +251,4 @@ fn build(root: &Path, package: &str, file: &str, case: Option<&Case>) -> io::Res
       .filter(|l| l.contains(&of_file))
       .find_map(program),
   })
-}
-
-#[cfg(test)]
-mod tests {
-  use super::*;
-
-  fn case(name: &str, code: Option<&str>, words: Option<&str>) -> Case {
-    let (code, words) = (code.map(Into::into), words.map(Into::into));
-    Case {
-      name: name.into(),
-      fails: Fails::Compiling { code, words },
-    }
-  }
-
-  #[test]
-  fn a_header_says_how_each_case_fails() {
-    let file = r#"//! A file.
-//!
-//! case_a: E0277, "no `x`, "y" here"
-//! case_b: E0308
-//! case_c: "words alone"
-//! fault_d: fails when run
-#[cfg(case_a)] x!();
-#[cfg(any(case_b, case_c))] x!();
-if cfg!(not(fault_d)) {}
-"#;
-    let want = [
-      case("case_a", Some("E0277"), Some("no `x`, \"y\" here")),
-      case("case_b", Some("E0308"), None),
-      case("case_c", None, Some("words alone")),
-      Case {
-        name: "fault_d".into(),
-        fails: Fails::Running,
-      },
-    ];
-    assert_eq!(cases(file), Ok(want.into()));
-    assert_eq!(cases("//! No case.\nfn every_case_() {}\n"), Ok(vec![]));
-  }
-
-  #[test]
-  fn a_header_that_does_not_fit_its_file_is_refused() {
-    let why = |file: &str| cases(file).unwrap_err();
-    let used = "#[cfg(case_a)] x!();\n";
-    assert_eq!(why("//! case_a: E0277\n"), "no line stands behind `case_a`");
-    assert_eq!(why(used), "the header does not name `case_a`");
-    let twice = format!("//! case_a: E0277\n//! case_a: E0308\n{used}");
-    assert_eq!(why(&twice), "the header names a case twice");
-    for line in [
-      "case_a",
-      "case_a: fails when run",
-      "case_a: it fails",
-      "case_a: \"\"",
-      "fault_a: E0277",
-      "fault_a: fails",
-    ] {
-      let file = format!("//! {line}\n{used}#[cfg(fault_a)] x!();\n");
-      assert_eq!(why(&file), format!("`{line}` does not say how it fails"));
-    }
-  }
-
-  #[test]
-  fn a_case_that_fails_in_another_way_is_told() {
-    let said = "error[E0277]: no order here\n --> a.rs";
-    let both = case("case_a", Some("E0277"), Some("no order"));
-    assert_eq!(judge(&both, false, said), Ok(()));
-    assert_eq!(judge(&both, true, ""), Err("it compiles".into()));
-    let another = judge(&case("case_a", Some("E0308"), None), false, said);
-    assert_eq!(another, Err(format!("the error is not E0308:\n{said}")));
-    let other_words = judge(&case("case_a", None, Some("no equality")), false, said);
-    assert_eq!(
-      other_words,
-      Err(format!("the message has no \"no equality\":\n{said}"))
-    );
-    let fault = Case {
-      name: "fault_a".into(),
-      fails: Fails::Running,
-    };
-    assert_eq!(judge(&fault, true, ""), Ok(()));
-    assert_eq!(
-      judge(&fault, false, said),
-      Err(format!("a fault has to compile:\n{said}"))
-    );
-  }
 }

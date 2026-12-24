@@ -124,6 +124,7 @@ impl AskedAs {
 
 /// A member of an entity or of a composite.
 #[derive(Clone, Debug, PartialEq, Eq, View)]
+#[view(skip(push, extend, insert, remove, pop, retain, truncate, take))]
 pub struct Member {
   /// The neutral name.
   name: String,
@@ -136,7 +137,7 @@ pub struct Member {
   #[view(option, with, skip(ref, ref_mut))]
   words: Option<Words>,
   /// Earlier names.
-  #[view(with)]
+  #[view(with, vec(item = earlier_name))]
   was: Vec<String>,
   /// `open` or `restricted`.
   #[view(with)]
@@ -151,7 +152,7 @@ pub struct Member {
   #[view(with)]
   client_nulls: bool,
   /// The members that its value follows from.
-  #[view(with)]
+  #[view(with, vec(item = derived_from))]
   derived: Vec<String>,
   /// Whether it takes regular expressions.
   #[view(with)]
@@ -179,20 +180,6 @@ impl Member {
       regex: false,
       asked: None,
     }
-  }
-
-  /// Adds an earlier name.
-  #[must_use]
-  pub fn with_earlier_name(mut self, name: impl Into<String>) -> Self {
-    self.was.push(name.into());
-    self
-  }
-
-  /// Adds a member that its value follows from.
-  #[must_use]
-  pub fn with_derived_from(mut self, member: impl Into<String>) -> Self {
-    self.derived.push(member.into());
-    self
   }
 }
 
@@ -305,6 +292,7 @@ pub enum Guarding {
 
 /// An entity or a composite, whole.
 #[derive(Clone, Debug, PartialEq, Eq, View)]
+#[view(skip(push, extend, insert, remove, pop, retain, truncate, take))]
 pub struct Model {
   /// The neutral name and the sort.
   definition: Definition,
@@ -319,7 +307,7 @@ pub struct Model {
   /// The members of the key, in order.
   key: Vec<String>,
   /// Earlier names.
-  #[view(with)]
+  #[view(with, vec(item = earlier_name))]
   was: Vec<String>,
   /// Raised when only the meaning changes.
   #[view(with)]
@@ -328,22 +316,22 @@ pub struct Model {
   #[view(with)]
   closed: bool,
   /// Members that name at most one row, each time.
-  #[view(with)]
+  #[view(with, vec(item = unique_members))]
   unique: Vec<Vec<String>>,
   /// The start and the end of a range.
   #[view(get(type = Option<(&str, &str)>, fn = ends))]
   range: Option<(String, String)>,
   /// The members.
-  #[view(with)]
+  #[view(with, vec(item = member))]
   members: Vec<Member>,
   /// The relations.
-  #[view(with)]
+  #[view(with, vec(item = relation))]
   relations: Vec<Relation>,
   /// The owner's fields that are no members.
-  #[view(with)]
+  #[view(with, vec(item = skipped_field))]
   skipped: Vec<String>,
   /// Paths through references that a client may sort by.
-  #[view(with)]
+  #[view(with, vec(item = sort_path))]
   sort_by: Vec<Vec<String>>,
 }
 
@@ -406,52 +394,10 @@ impl Model {
     )
   }
 
-  /// Adds an earlier name.
-  #[must_use]
-  pub fn with_earlier_name(mut self, name: impl Into<String>) -> Self {
-    self.was.push(name.into());
-    self
-  }
-
-  /// Adds members that name at most one row together.
-  #[must_use]
-  pub fn with_unique_members(mut self, members: Vec<String>) -> Self {
-    self.unique.push(members);
-    self
-  }
-
   /// Names the start and the end of a range.
   #[must_use]
   pub fn with_range(mut self, start: impl Into<String>, end: impl Into<String>) -> Self {
     self.range = Some((start.into(), end.into()));
-    self
-  }
-
-  /// Adds a member.
-  #[must_use]
-  pub fn with_member(mut self, member: Member) -> Self {
-    self.members.push(member);
-    self
-  }
-
-  /// Adds a relation.
-  #[must_use]
-  pub fn with_relation(mut self, relation: Relation) -> Self {
-    self.relations.push(relation);
-    self
-  }
-
-  /// Adds a field of the owner's that is no member.
-  #[must_use]
-  pub fn with_skipped_field(mut self, field: impl Into<String>) -> Self {
-    self.skipped.push(field.into());
-    self
-  }
-
-  /// Adds a path that a client may sort by.
-  #[must_use]
-  pub fn with_sort_path(mut self, path: Vec<String>) -> Self {
-    self.sort_by.push(path);
     self
   }
 
@@ -678,6 +624,7 @@ fn repeated<'a, T: Ord>(mut all: impl Iterator<Item = &'a T>) -> Option<&'a T> {
 
 /// A value of an enum.
 #[derive(Clone, Debug, PartialEq, Eq, View)]
+#[view(skip(push, extend, insert, remove, pop, retain, truncate, take))]
 pub struct EnumValue {
   /// The neutral name.
   #[view(with(into))]
@@ -685,7 +632,7 @@ pub struct EnumValue {
   /// The Rust variant.
   variant: String,
   /// Earlier names.
-  #[view(with)]
+  #[view(with, vec(item = earlier_name))]
   was: Vec<String>,
   /// Its number.
   #[view(option, with, skip(ref, ref_mut))]
@@ -703,13 +650,6 @@ impl EnumValue {
       number: None,
     }
   }
-
-  /// Adds an earlier name.
-  #[must_use]
-  pub fn with_earlier_name(mut self, name: impl Into<String>) -> Self {
-    self.was.push(name.into());
-    self
-  }
 }
 
 /// The variant that holds what an enum does not know.
@@ -726,7 +666,7 @@ pub struct CatchAll {
 
 /// An enum. A new one is closed, and stored by name.
 #[derive(Clone, Debug, PartialEq, Eq, View)]
-#[view(new)]
+#[view(new, skip(push, extend, insert, remove, pop, retain, truncate, take))]
 pub struct EnumModel {
   /// The neutral name.
   #[view(new(into))]
@@ -738,7 +678,7 @@ pub struct EnumModel {
   #[view(default, option, with(into), skip(ref, ref_mut))]
   rust: Option<String>,
   /// Earlier names.
-  #[view(default, with)]
+  #[view(default, with, vec(item = earlier_name))]
   was: Vec<String>,
   /// How it is stored. Unsaid is by name, and an enum with a catch-all has to say.
   #[view(default, option, with, skip(ref, ref_mut))]
@@ -751,13 +691,6 @@ pub struct EnumModel {
 }
 
 impl EnumModel {
-  /// Adds an earlier name.
-  #[must_use]
-  pub fn with_earlier_name(mut self, name: impl Into<String>) -> Self {
-    self.was.push(name.into());
-    self
-  }
-
   /// The path of the Rust type.
   pub fn path(&self) -> String {
     path(&self.module, self.rust.as_deref().unwrap_or(&self.name))

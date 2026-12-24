@@ -5,7 +5,6 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-homepage.workspace = true
 documentation = "https://docs.rs/louver-sql"
 description = "louver's queries as SQL text with parameters, for any driver."
 keywords = ["louver", "query"]

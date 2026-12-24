@@ -23,7 +23,12 @@ mod tests;
 pub struct Options {
   #[view(default, skip(get))]
   rename: BTreeMap<(String, Role), String>,
-  #[view(default, skip(get))]
+  /// The roles that are left out: no definition gets a name for them.
+  #[view(
+    default,
+    skip(get, insert, extend, remove, retain, take),
+    members(item = left_out, contains(rename = is_left_out))
+  )]
   without: BTreeSet<Role>,
   /// Where the constants stand.
   #[view(default, with)]
@@ -49,24 +54,12 @@ impl Options {
     self
   }
 
-  /// Leaves a role out: no definition gets a name for it.
-  #[must_use]
-  pub fn with_left_out(mut self, role: Role) -> Self {
-    self.without.insert(role);
-    self
-  }
-
   /// The name that one definition was given for a role.
   pub fn renamed(&self, definition: &str, role: Role) -> Option<&str> {
     self
       .rename
       .get(&(definition.to_owned(), role))
       .map(|n| &**n)
-  }
-
-  /// Whether a role is left out.
-  pub fn is_left_out(&self, role: Role) -> bool {
-    self.without.contains(&role)
   }
 }
 
@@ -93,7 +86,7 @@ impl Names {
 
 /// One name, from the definition's own and the options alone: a use of it needs no more.
 fn name(of: &str, role: Role, options: &Options) -> Option<String> {
-  if options.is_left_out(role) {
+  if options.is_left_out(&role) {
     return None;
   }
   let renamed = options.renamed(of, role).map(ToOwned::to_owned);
