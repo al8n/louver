@@ -17,7 +17,6 @@ edition = "2024"
 rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/al8n/louver"
-homepage = "https://github.com/al8n/louver"
 
 [workspace.dependencies]
 louver = { path = "louver", version = "=0.0.0", default-features = false }
