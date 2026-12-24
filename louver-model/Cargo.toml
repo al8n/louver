@@ -17,8 +17,11 @@ rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
 default = ["std"]
-alloc = []
-std = []
+alloc = ["vitrina/alloc"]
+std = ["vitrina/std"]
+
+[dependencies]
+vitrina = { workspace = true, features = ["derive"] }
 
 [lints]
 workspace = true

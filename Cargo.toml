@@ -28,7 +28,9 @@ louver-sql = { path = "louver-sql", version = "=0.0.0", default-features = false
 
 # Text and bytes in the public API. A commit until 0.2 is on crates.io.
 packvec = { git = "https://github.com/al8n/packvec", rev = "a611ed188133c1f0fe084d247a6e394ae2b8ae95", default-features = false }
-vitrina = { version = "0.1.3", default-features = false }
+# Getters and builders, and structs for the variants of an enum. A commit until the next release
+# is on crates.io.
+vitrina = { git = "https://github.com/al8n/vitrina", rev = "dbca21ebaf7d229f652ab7c1bfd392ff9cdb04fe", default-features = false }
 
 proc-macro2 = "1"
 quote = "1"
