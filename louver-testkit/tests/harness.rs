@@ -7,10 +7,13 @@
 #![allow(unexpected_cfgs)]
 
 const ONE: u8 = 1;
+
 #[cfg(case_with_a_code)]
 const TWO: u8 = "2";
+
 #[cfg(case_with_words)]
 compile_error!("told without a code");
+
 #[cfg(case_with_both)]
 const THREE: fn(char) -> u8 = <u8 as From<char>>::from;
 
