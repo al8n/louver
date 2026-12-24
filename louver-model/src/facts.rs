@@ -30,11 +30,17 @@ pub enum Of {
 }
 
 /// A field of a shipped input.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, View)]
+#[view(get(const))]
 pub struct InputField {
+  /// Its name in Rust.
   rust: &'static str,
+  /// Its name on the wire: the Rust name in camel case, but `in` for `is_in`.
   wire: &'static str,
+  /// What it holds.
+  #[view(get(by = copy))]
   of: Of,
+  /// Whether it is always there. Any other field may be absent, and is refused if it is null.
   needed: bool,
 }
 
@@ -56,33 +62,17 @@ impl InputField {
       needed: true,
     }
   }
-
-  /// Its name in Rust.
-  pub const fn rust(&self) -> &'static str {
-    self.rust
-  }
-
-  /// Its name on the wire: the Rust name in camel case, but `in` for `is_in`.
-  pub const fn wire(&self) -> &'static str {
-    self.wire
-  }
-
-  /// What it holds.
-  pub const fn of(&self) -> Of {
-    self.of
-  }
-
-  /// Whether it is always there. Any other field may be absent, and is refused if it is null.
-  pub const fn needed(&self) -> bool {
-    self.needed
-  }
 }
 
 /// A shipped input: a generic struct of `louver::input`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, View)]
+#[view(get(const))]
 pub struct Input {
+  /// Its name.
   name: &'static str,
+  /// The names of its parameters, in order.
   params: &'static [&'static str],
+  #[view(skip(get))]
   groups: &'static [&'static [InputField]],
 }
 
@@ -99,16 +89,6 @@ impl Input {
     }
   }
 
-  /// Its name.
-  pub const fn name(&self) -> &'static str {
-    self.name
-  }
-
-  /// The names of its parameters, in order.
-  pub const fn params(&self) -> &'static [&'static str] {
-    self.params
-  }
-
   /// Its fields, in the order of the Rust item.
   pub fn fields(&self) -> impl Iterator<Item = &'static InputField> + Clone + use<> {
     self.groups.iter().copied().flatten()
@@ -116,22 +96,13 @@ impl Input {
 }
 
 /// One of the two enums that an order takes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, View)]
+#[view(get(const))]
 pub struct InputEnum {
-  name: &'static str,
-  values: &'static [(&'static str, &'static str)],
-}
-
-impl InputEnum {
   /// Its name.
-  pub const fn name(&self) -> &'static str {
-    self.name
-  }
-
+  name: &'static str,
   /// Each variant with its word on the wire.
-  pub const fn values(&self) -> &'static [(&'static str, &'static str)] {
-    self.values
-  }
+  values: &'static [(&'static str, &'static str)],
 }
 
 /// `Direction` and `Nulls`.

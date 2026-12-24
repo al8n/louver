@@ -28,7 +28,7 @@ pub(crate) fn issue() -> Model {
   );
   Model::entity("Issue", "rows", &["id"], Guarding::Guarded)
     .with_revision(2)
-    .with_earlier_name("Ticket")
+    .with_earlier_name("Ticket".into())
     .with_unique_members(vec!["project_id".into(), "title".into()])
     .with_sort_path(vec!["project".into(), "name".into()])
     .with_member(member("id", "i64", "Int", Ops::Ordered))
