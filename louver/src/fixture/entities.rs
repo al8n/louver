@@ -104,6 +104,7 @@ held! {
   f64, dice => dice.roll(4) as f64 / 2.0;
   String, dice => TEXTS[dice.roll(TEXTS.len() as u64) as usize].into();
   State, dice => [State::Todo, State::Done, State::Other(7)][dice.roll(3) as usize].clone();
+  Size, dice => Size(State::some(dice));
   Rights, dice => Rights(dice.roll(8) as u32);
   Secret, dice => Secret(String::some(dice));
 }
@@ -145,6 +146,25 @@ impl Scalar for State {
       Self::Other(n) => Err(Unstorable::new("state", *n)),
       _ => Ok(()),
     }
+  }
+}
+
+/// The same with an order, so that it can stand in a key.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Size(pub(crate) State);
+
+impl Scalar for Size {
+  type Value = Self;
+  type Kind = kind::Text;
+  type Ops = ops::Ordered;
+  const ENUM: Option<&'static EnumMeta> = State::ENUM;
+
+  fn lower(v: &Self) -> &str {
+    State::lower(&v.0)
+  }
+
+  fn storable(v: &Self) -> Result<(), Unstorable> {
+    State::storable(&v.0)
   }
 }
 
@@ -659,6 +679,31 @@ keyed!(Strange, (i64, Loose, i64), (NO: i64, OF: Whole<Loose>, NO: i64));
 impl Strange {
   pub(crate) const SAME: Link<Strange, Strange, Many> =
     Link::join(0, "same", &[pair(Strange::AT, Strange::AT)]);
+}
+
+// A key of a composite that may break its word, of an enum, which may have no stored form, and of a
+// text.
+members!(Word: Ready {
+  0 OF of: Loose => Whole<Loose>, Never;
+  1 SIZE size: Size => Size, Never;
+  2 TEXT text: String => String, Never;
+} [Word::SAME, Word::ALIKE]);
+
+keyed!(Word, (Loose, Size, String), (OF: Whole<Loose>, SIZE: Size, TEXT: String));
+
+impl Word {
+  /// The key against the key.
+  pub(crate) const SAME: Link<Word, Word, Many> = Link::join(
+    0,
+    "same",
+    &[
+      pair(Word::OF, Word::OF),
+      pair(Word::SIZE, Word::SIZE),
+      pair(Word::TEXT, Word::TEXT),
+    ],
+  );
+  pub(crate) const ALIKE: Link<Word, Word, Many> =
+    Link::join(1, "alike", &[pair(Word::TEXT, Word::TEXT)]);
 }
 
 /// What a row gives for each member, held against what its type says of it.
