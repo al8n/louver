@@ -136,9 +136,10 @@ pub struct Related {
 
 /// A condition: its nodes in reading order, and what they compare with. Its methods take a test of
 /// its own, and panic or answer wrongly for another tree's.
-#[derive(Clone, Default, View)]
+#[derive(Clone, View)]
 pub struct Tree {
-  /// The nodes. None: it holds for every row.
+  /// The nodes. Every row is the one node [`Always`](Node::Always). None at all: nothing was said,
+  /// and nobody may take that for every row.
   nodes: Vec<Node>,
   // the members of its tests that compare several as one value
   #[view(skip(get))]
@@ -269,6 +270,17 @@ struct Entry {
   guard: Result<Tree, &'static str>,
 }
 
+impl Entry {
+  /// What stands before the rows. A condition without a node was lost, and is an error.
+  fn guard(&self) -> Result<Guard<'_>, Rejection> {
+    match &self.guard {
+      Ok(by) if by.nodes.is_empty() => Err(Rejection::NoGuard(NoGuardRejection::new(self.of))),
+      Ok(by) => Ok(Guard::By(by)),
+      Err(why) => Ok(Guard::Waived(why)),
+    }
+  }
+}
+
 /// What stands before an entity's rows.
 #[derive(Clone, Copy, Debug, View)]
 #[view(view = copy)]
@@ -286,16 +298,14 @@ impl Guards {
   /// The guard of an entity. Whoever reads its rows asks here and nowhere else, before any row is
   /// looked at and before any text is written.
   ///
-  /// A guarded entity without an entry is an error: its guard was left out.
+  /// A guarded entity without an entry is an error: its guard was left out. So is one whose guard
+  /// says nothing: a guard that lets every row pass says so, by a node.
   pub fn of(&self, entity: &'static Meta) -> Result<Guard<'_>, Rejection> {
     if !entity.is_guarded() {
       return Ok(Guard::None);
     }
     match self.entries.iter().find(|e| e.of == entity) {
-      Some(Entry { guard: Ok(by), .. }) => Ok(Guard::By(by)),
-      Some(Entry {
-        guard: Err(why), ..
-      }) => Ok(Guard::Waived(why)),
+      Some(entry) => entry.guard(),
       None => Err(Rejection::NoGuard(NoGuardRejection::new(entity))),
     }
   }
@@ -451,18 +461,20 @@ pub enum Part<'a> {
 impl Plan {
   /// Every part, each guard first. Whoever prints a statement, or makes a key for one, goes through
   /// this list and matches all of it, and so leaves none out.
-  pub fn parts(&self) -> impl Iterator<Item = Part<'_>> {
-    let guards = self.guards.entries.iter().map(|e| {
-      let guard = match &e.guard {
-        Ok(by) => Guard::By(by),
-        Err(why) => Guard::Waived(why),
-      };
-      Part::Guard(GuardPart::new(e.of, guard))
+  ///
+  /// It is an error, and no part is given, where a guard says nothing, as for [`Guards::of`].
+  pub fn parts(&self) -> Result<impl Iterator<Item = Part<'_>>, Rejection> {
+    let entries = self.guards.entries.iter();
+    entries.clone().try_for_each(|e| e.guard().map(drop))?;
+    let guards = entries.filter_map(|e| {
+      // none is left out here: one that is an error has ended it above
+      let guard = e.guard().ok()?;
+      Some(Part::Guard(GuardPart::new(e.of, guard)))
     });
     let asked = [Part::Scope(&self.scope), Part::Filter(&self.filter)];
     let named = self.keys.as_ref().map(Part::Keys);
     let seek = self.seek.as_ref().map(Part::Seek);
     let rest = [Part::Order(&self.order), Part::With(&self.with)];
-    guards.chain(asked).chain(named).chain(seek).chain(rest)
+    Ok(guards.chain(asked).chain(named).chain(seek).chain(rest))
   }
 }

@@ -87,7 +87,7 @@ fn plan() -> Plan {
 #[test]
 fn a_plan_gives_each_part_and_the_guards_first() {
   let said = |plan: &Plan| -> Vec<String> {
-    let part = plan.parts().map(|part| match part {
+    let part = plan.parts().unwrap().map(|part| match part {
       Part::Guard(part) => {
         let guard = match part.guard() {
           Guard::By(tree) => format!("{}", tree.nodes().len()),
@@ -182,6 +182,32 @@ fn an_entity_whose_guard_was_left_out_is_an_error() {
     of(user).err(),
     Some(Rejection::NoGuard(NoGuardRejection::new(user)))
   );
+}
+
+/// One that was lost on its way must not let every row pass.
+#[test]
+fn a_guard_that_says_nothing_is_an_error() {
+  let issue = Meta::of::<Issue>();
+  let of = |nodes| {
+    let guard = Tree { nodes, ..tree(0) };
+    let entries = vec![Entry {
+      of: issue,
+      guard: Ok(guard),
+    }];
+    let guards = Guards { entries };
+    let plan = Plan { guards, ..plan() };
+    let of = plan.guards().of(issue).map(|guard| format!("{guard:?}"));
+    // whoever goes through the parts meets the same guard, or the same error
+    let part = plan.parts().map(|mut parts| match parts.next() {
+      Some(Part::Guard(part)) => format!("{:?}", part.guard()),
+      other => format!("{other:?}"),
+    });
+    (of, part)
+  };
+  let every = Ok("By([Always])".into());
+  assert_eq!(of(vec![Node::Always]), (every.clone(), every));
+  let lost = Rejection::NoGuard(NoGuardRejection::new(issue));
+  assert_eq!(of(vec![]), (Err(lost), Err(lost)));
 }
 
 #[test]
