@@ -238,12 +238,13 @@ impl Number<'_> {
       }
     }
     let m = Magnitude::new(self.repr);
-    if m.bits() == 0 {
+    let size = m.bits();
+    if size == 0 {
       return place(Number::int(0), Number::int(1), false);
     }
     if to > self.scale {
       // too large for the type before a digit is multiplied
-      if m.bits() - 1 + log2_of_power(to - self.scale) > bits as u64 + 1 {
+      if size - 1 + log2_of_power(to - self.scale) > bits as u64 + 1 {
         return outside();
       }
       let mut big = Big::of(&m);
