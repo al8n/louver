@@ -1,10 +1,12 @@
 //! What is made on the program's heap, where that has no memory left: a filter, a request and a
-//! value are whole, or have the word for it, and nothing ends the process. A filter that is made in
-//! a caller's memory asks the heap for nothing.
+//! value are whole, or have the word for it, and nothing ends the process. A filter, a request, a
+//! guard and a context that are made in a caller's memory ask the heap for nothing.
 //!
 //! case_two_memories_in_one_filter: E0308
 //! case_a_step_behind_the_memory: E0599
 //! case_a_memory_that_is_not_shared: E0277
+//! case_two_memories_in_one_request: E0308
+//! case_two_guards_for_one_entity: E0119
 #![allow(dead_code, unexpected_cfgs)]
 
 use louver::{enums::*, guard::*, ops, path::*, plan::Context, *};
@@ -131,6 +133,18 @@ struct Seat {
   shift: Shift,
 }
 
+/// Its guard asks nothing of the heap.
+struct Sprint {
+  id: i64,
+  team: Text,
+}
+
+/// Who asks, and for which team.
+#[derive(Clone, Copy)]
+struct Viewer {
+  team: Text,
+}
+
 const DAY: Shift = Shift {
   start: 1,
   end: None,
@@ -189,6 +203,11 @@ impl Seat {
   );
 }
 
+impl Sprint {
+  const ID: Path<Sprint, i64> = Path::new(0);
+  const TEAM: Path<Sprint, Text> = Path::new(1);
+}
+
 fn cell<K: Scalar>(v: &K::Value) -> Cell<'_> {
   Cell::Value(K::lower(v).into())
 }
@@ -245,6 +264,22 @@ impl Row for Seat {
       0 => cell::<Text>(&self.room),
       1 => cell::<i64>(&self.no),
       2 => Cell::Row(&self.shift),
+      _ => Cell::Null,
+    }
+  }
+
+  fn each(&self, _: u16, _: &mut dyn FnMut(Cell<'_>) -> bool) -> Option<bool> {
+    None
+  }
+}
+
+impl Row for Sprint {
+  type Entity = Self;
+
+  fn cell(&self, member: u16) -> Cell<'_> {
+    match member {
+      0 => cell::<i64>(&self.id),
+      1 => cell::<Text>(&self.team),
       _ => Cell::Null,
     }
   }
@@ -337,6 +372,32 @@ impl Members for Seat {
   );
 }
 
+impl Members for Sprint {
+  type Guarding = NeedsGuard<Viewer>;
+  const PARTS: Parts = Parts::new(
+    "Sprint",
+    &[Sprint::ID.named("id"), Sprint::TEAM.named("team")],
+    &[],
+  );
+}
+
+impl GuardIn for Sprint {
+  type By = Viewer;
+
+  fn guard_in<'m>(by: &Viewer, memory: Memory<'m>) -> Filter<Self, Memory<'m>> {
+    Sprint::TEAM.within(memory).eq(by.team)
+  }
+}
+
+#[cfg(case_two_guards_for_one_entity)]
+impl Guarded for Sprint {
+  type By = Viewer;
+
+  fn guard(by: &Viewer) -> Filter<Self> {
+    Sprint::TEAM.eq(by.team)
+  }
+}
+
 impl Members for Issue {
   type Guarding = Ready;
   const PARTS: Parts = Parts::new(
@@ -371,6 +432,12 @@ impl Entity for Seat {
   type Key = (Text, i64);
   type KeyPaths = (Path<Seat, Text>, Path<Seat, i64>);
   const KEY: Self::KeyPaths = (Seat::ROOM, Seat::NO);
+}
+
+impl Entity for Sprint {
+  type Key = i64;
+  type KeyPaths = (Path<Sprint, i64>,);
+  const KEY: Self::KeyPaths = (Sprint::ID,);
 }
 
 impl Entity for Issue {
@@ -632,6 +699,131 @@ fn a_request_is_whole_or_out_of_memory() {
     whole(|| Request::targets(Seat::SAME, &seats)),
   ];
   assert!(asked.iter().all(|n| *n > 0), "{asked:?}");
+}
+
+/// What `make` gives while the heap grants nothing, in words.
+fn beside<T: Debug>(make: impl FnOnce() -> T) -> String {
+  let none = Metered::granting(0);
+  let made = Heap::metered(&none, make);
+  let said = format!("{made:?}");
+  Heap::metered(&none, || drop(made));
+  assert_eq!(none.asked(), 0, "{said}");
+  said
+}
+
+/// `there` asks in a caller's memory for what `here` asks for on the heap. It is copied from there
+/// into another.
+fn asks<E>(there: impl Fn(&Metered) -> Request<E, &Metered>, here: impl Fn() -> Request<E>) {
+  let said = format!("{:?}", here());
+  let same = |memory: &Metered, words: String| {
+    assert!(memory.refused() > 0 || words == said, "{words}, and {said}");
+    words
+  };
+  let asked = whole_or_out_of_memory(|memory| same(memory, beside(|| there(memory))));
+  // it asks there as often as it does on the heap
+  assert!(asked > 0 && asked == whole(&here), "{said}");
+  let from = Metered::granting_all();
+  let (made, before) = (there(&from), from.asked());
+  let copied = whole_or_out_of_memory(|memory| same(memory, beside(|| made.copy_in(memory))));
+  assert!(copied > 0 && from.asked() == before, "{said}");
+}
+
+macro_rules! asks {
+  ($($memory:ident: $ask:expr;)+) => {
+    $(asks(|$memory| $ask, || {
+      let $memory = Global;
+      $ask
+    });)+
+  };
+}
+
+#[test]
+fn a_request_beside_the_heap_asks_it_for_nothing() {
+  let projects: Vec<_> = (0..300).map(|n| Project { id: n % 150 }).collect();
+  let issue = Issue {
+    id: 1,
+    project_id: 2,
+    state: State(0),
+    project_ids: vec![1, 2, 1],
+  };
+  let shift = Shift {
+    end: Some(5),
+    ..DAY
+  };
+  let room = LONG;
+  let seats = [1, 2, 1].map(|no| Seat { room, no, shift });
+  let name = Issue::PROJECT.then(Project::ID);
+  let page = Take::first(20).after(LONG.0).before(LONG.0);
+  asks! {
+    a: Request::<Issue, _>::list_in(a);
+    a: Request::from(Issue::TITLE.within(a).eq(LONG)).order([name.asc()]).with(name).take(page);
+    a: Request::list_in(a).filter(Issue::ID.within(a).lt(9)).take(page).clone();
+    a: Request::<Issue, _>::by_id_in(&7, a).filter(Issue::TITLE.within(a).eq(LONG));
+    a: Request::<Seat, _>::by_ids_in(&[(LONG, 1), (LONG, 2)], a).clone();
+    a: Request::targets_in(Project::ISSUES, &projects, a);
+    a: Request::targets_in(Issue::PROJECTS, [&issue], a);
+    a: Request::targets_in(Seat::SAME, &seats, a);
+  }
+}
+
+/// A condition that is joined to it may stay where it was made. What is said later is kept where
+/// the request was begun, and all of a copy is.
+#[test]
+fn a_request_stays_in_the_memory_in_which_it_was_begun() {
+  let (own, other) = (Metered::granting_all(), Metered::granting_all());
+  let larger = (0..9).map(|n| Issue::ID.within(&other).is_in([n, n + 9]));
+  let asked = Request::list_in(&own).filter(Filter::any_in(larger, &other));
+  assert!(own.held() == 0 && other.held() > 0);
+  let before = (own.asked(), other.asked());
+  let asked = asked
+    .order([Issue::ID.asc()])
+    .with(Issue::PROJECT.then(Project::ID))
+    .take(Take::first(20).after(LONG.0).before(LONG.0));
+  let copy = asked.clone();
+  // four things were said later, and the copy has these and the two lists of its condition
+  assert!(own.asked() >= before.0 + 10);
+  assert_eq!(other.asked(), before.1);
+  #[cfg(case_two_memories_in_one_request)]
+  let _ = asked.filter(one());
+  drop(asked);
+  assert_eq!(other.held(), 0);
+  drop(copy);
+  assert_eq!(own.held(), 0);
+}
+
+#[test]
+fn a_guard_beside_the_heap_asks_it_for_nothing() {
+  let by = Viewer { team: LONG };
+  let said = format!("{:?}", Sprint::guard(&by));
+  let asked = whole_or_out_of_memory(|memory| {
+    let there = beside(|| Sprint::guard_in(&by, memory));
+    assert!(memory.refused() > 0 || there == said, "{there}, and {said}");
+    there
+  });
+  // the one on the heap is made there, and copied
+  assert!(asked > 0 && 2 * asked == whole(|| Sprint::guard(&by)));
+}
+
+#[test]
+fn a_context_is_kept_in_the_memory_of_its_query() {
+  let by = Viewer { team: LONG };
+  let team = |of: Context<&Metered>| of.get().downcast_ref::<Viewer>().map(|by| by.team.0);
+  let asked = whole_or_out_of_memory(|memory| {
+    let kept = || Context::new_in(by, memory)?.copy_in(memory).map(team);
+    let there = beside(kept);
+    assert!(memory.refused() > 0 || there.contains(LONG.0), "{there}");
+    there
+  });
+  assert_eq!(asked, 2);
+  // `clone` stays in that memory, and `copy_in` goes into another of its type
+  let (own, other) = (Metered::granting_all(), Metered::granting_all());
+  let first = Context::new_in(by, &own).unwrap();
+  let copy = first.clone();
+  assert_eq!((own.asked(), other.asked()), (2, 0));
+  let there = first.copy_in(&other).unwrap();
+  assert_eq!((own.asked(), other.asked()), (2, 1));
+  drop((first, copy));
+  assert_eq!((own.held(), team(there)), (0, Some(LONG.0)));
 }
 
 #[test]
