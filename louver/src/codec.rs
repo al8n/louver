@@ -1,4 +1,6 @@
-use crate::{BadKind, BadValue, Holds, KindName, Lift, Number, Scalar, ValueRef, kind, ops};
+use crate::{
+  BadKind, BadValue, Holds, KindName, Lift, LiftIn, Number, Scalar, ValueRef, kind, ops,
+};
 use core::num::NonZero;
 
 #[cfg(test)]
@@ -18,8 +20,8 @@ impl Scalar for bool {
   }
 }
 
-impl Lift for bool {
-  fn lift(v: ValueRef<'_>) -> Result<Self, BadValue> {
+impl<A> LiftIn<A> for bool {
+  fn lift_in(v: ValueRef<'_>, _: &A) -> Result<Self, BadValue> {
     if let ValueRef::Bool(v) = v {
       Ok(v)
     } else {
@@ -78,12 +80,12 @@ macro_rules! integers {
       }
     }
 
-    impl Lift for $t {
-      fn lift(v: ValueRef<'_>) -> Result<Self, BadValue> {
+    impl<A> LiftIn<A> for $t {
+      fn lift_in(v: ValueRef<'_>, _: &A) -> Result<Self, BadValue> {
         signed(whole(v)?).ok_or(BadValue::Range)
       }
 
-      fn read(v: ValueRef<'_>) -> Result<Self, BadValue> {
+      fn read_in(v: ValueRef<'_>, _: &A) -> Result<Self, BadValue> {
         signed(whole_or_text(v)?).ok_or(BadValue::Range)
       }
     }
@@ -98,12 +100,12 @@ macro_rules! integers {
       }
     }
 
-    impl Lift for NonZero<$t> {
-      fn lift(v: ValueRef<'_>) -> Result<Self, BadValue> {
+    impl<A> LiftIn<A> for NonZero<$t> {
+      fn lift_in(v: ValueRef<'_>, _: &A) -> Result<Self, BadValue> {
         NonZero::new(<$t>::lift(v)?).ok_or(BadValue::Range)
       }
 
-      fn read(v: ValueRef<'_>) -> Result<Self, BadValue> {
+      fn read_in(v: ValueRef<'_>, _: &A) -> Result<Self, BadValue> {
         NonZero::new(<$t>::read(v)?).ok_or(BadValue::Range)
       }
     }
@@ -167,15 +169,15 @@ impl Scalar for char {
   }
 }
 
-impl Lift for char {
-  fn lift(v: ValueRef<'_>) -> Result<Self, BadValue> {
+impl<A> LiftIn<A> for char {
+  fn lift_in(v: ValueRef<'_>, _: &A) -> Result<Self, BadValue> {
     signed::<u32>(whole(v)?)
       .and_then(char::from_u32)
       .ok_or(BadValue::Range)
   }
 
   /// The character itself too, as a text.
-  fn read(v: ValueRef<'_>) -> Result<Self, BadValue> {
+  fn read_in(v: ValueRef<'_>, _: &A) -> Result<Self, BadValue> {
     let ValueRef::Text(t) = v else {
       return Self::lift(v);
     };
@@ -216,8 +218,8 @@ impl Scalar for f64 {
   }
 }
 
-impl Lift for f64 {
-  fn lift(v: ValueRef<'_>) -> Result<Self, BadValue> {
+impl<A> LiftIn<A> for f64 {
+  fn lift_in(v: ValueRef<'_>, _: &A) -> Result<Self, BadValue> {
     if let ValueRef::Float(v) = v {
       Ok(v)
     } else {
@@ -225,7 +227,7 @@ impl Lift for f64 {
     }
   }
 
-  fn read(v: ValueRef<'_>) -> Result<Self, BadValue> {
+  fn read_in(v: ValueRef<'_>, _: &A) -> Result<Self, BadValue> {
     if let ValueRef::Float(v) = v {
       Ok(v)
     } else {
@@ -244,8 +246,8 @@ impl Scalar for f32 {
   }
 }
 
-impl Lift for f32 {
-  fn lift(v: ValueRef<'_>) -> Result<Self, BadValue> {
+impl<A> LiftIn<A> for f32 {
+  fn lift_in(v: ValueRef<'_>, _: &A) -> Result<Self, BadValue> {
     let ValueRef::Float(v) = v else {
       return Err(other(KindName::Float, v));
     };
@@ -259,7 +261,7 @@ impl Lift for f32 {
     }
   }
 
-  fn read(v: ValueRef<'_>) -> Result<Self, BadValue> {
+  fn read_in(v: ValueRef<'_>, _: &A) -> Result<Self, BadValue> {
     if let ValueRef::Float(_) = v {
       Self::lift(v)
     } else {

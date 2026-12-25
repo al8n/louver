@@ -1,5 +1,5 @@
-use crate::{enums::Unknown, fixture::*, *};
-use std::{string::String, vec};
+use crate::{enums::UnknownIn, fixture::*, *};
+use std::{alloc::Global, string::String, vec};
 
 #[test]
 fn a_value_too_long_for_the_target_is_an_error_and_no_panic() {
@@ -34,14 +34,14 @@ fn a_value_too_long_for_the_target_is_an_error_and_no_panic() {
       "{n}"
     );
     assert_eq!(
-      <Utf8Bytes as Unknown>::from_name(&text).map(|v| v.as_str() == text),
-      fits.then_some(true),
+      Utf8Bytes::from_name_in(&text, &Global).map(|v| v.unwrap().as_str() == text),
+      if fits { Ok(true) } else { Err(BadValue::Range) },
       "{n}"
     );
     // what std keeps has no such limit, and neither has a number
     assert_eq!(
-      (String::lift(t), <String as Unknown>::from_name(&text)),
-      (Ok(text.clone()), Some(text))
+      (String::lift(t), String::from_name_in(&text, &Global)),
+      (Ok(text.clone()), Ok(Some(text)))
     );
     let digits = "7".repeat(n + 1);
     assert_eq!(

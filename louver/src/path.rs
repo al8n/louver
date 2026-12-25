@@ -3,7 +3,18 @@
 use crate::sealed::Sealed;
 use core::{fmt, marker::PhantomData};
 use louver_model::MAX_STEPS;
+#[cfg(not(any(feature = "std", feature = "alloc")))]
+pub(crate) use no_heap::Heap;
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub(crate) use std::alloc::Global as Heap;
 use vitrina::View;
+
+#[cfg(not(any(feature = "std", feature = "alloc")))]
+mod no_heap {
+  /// Stands where the default allocator would, in a build without a heap. Nobody outside can name it.
+  #[derive(Clone, Copy, Debug)]
+  pub struct Heap;
+}
 
 /// `Clone`, `Copy` and `Debug` for a type whose parameters are marks: they ask nothing of them.
 macro_rules! marked {

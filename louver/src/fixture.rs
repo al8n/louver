@@ -1,5 +1,5 @@
 //! What the tests of several modules share.
-use crate::{enums::*, *};
+use crate::{enums::*, path::Heap, *};
 use core::cmp::Ordering;
 use std::{string::String, vec, vec::Vec};
 
@@ -431,7 +431,7 @@ macro_rules! by_name {
       fn meant(m: Meant<'_>) -> Result<Self, BadValue> {
         match m {
           Meant::Value(i) => Ok(Self::ALL[i].clone()),
-          $(Meant::Unknown(Held::Name(n)) => <$held as Unknown>::from_name(n)
+          $(Meant::Unknown(Held::Name(n)) => <$held as UnknownIn<Heap>>::from_name_in(n, &Heap)?
             .map(Self::$other)
             .ok_or(BadValue::Unknown(Self::META)),)?
           _ => Err(BadValue::Unknown(Self::META)),
