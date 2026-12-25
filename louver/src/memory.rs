@@ -59,11 +59,12 @@ impl<T, A: Allocator> Room<T> for Vec<T, A> {
 }
 
 /// A list of what `copy` makes of each, and so of as many.
-pub(crate) fn copied<T>(
+pub(crate) fn copied<T, U, A: Allocator + Clone>(
   of: &[T],
-  copy: impl Fn(&T) -> Result<T, OutOfMemory>,
-) -> Result<Vec<T>, OutOfMemory> {
-  let mut out = Vec::new();
+  copy: impl Fn(&T) -> Result<U, OutOfMemory>,
+  alloc: &A,
+) -> Result<Vec<U, A>, OutOfMemory> {
+  let mut out = Vec::new_in(alloc.clone());
   out.room(of.len())?;
   for v in of {
     out.push(copy(v)?)

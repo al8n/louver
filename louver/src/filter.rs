@@ -8,7 +8,7 @@ use crate::{
   op::{Op, Quant, Subject},
   operand::Operand,
   ops::{HasBits, HasEq, HasOrd, HasText},
-  path::{CanBeNull, Far, Never, NullState, Path, Steps, marked},
+  path::{CanBeNull, Far, Heap, Never, NullState, Path, Steps, marked},
   shape::{Compared, List, Shape},
 };
 use core::{
@@ -18,7 +18,10 @@ use core::{
   ops::{Bound, Not, Range},
 };
 use packvec::Utf8BytesMut;
-use std::vec::Vec;
+use std::{
+  alloc::{Allocator, Global},
+  vec::Vec,
+};
 use vitrina::View;
 
 #[cfg(test)]
@@ -54,8 +57,8 @@ pub(crate) enum Said {
 
 /// What a test compares with.
 #[vitrina::variants(suffix = Given, view(view = none, skip(get)))]
-pub(crate) enum Given {
-  Value(Operand),
+pub(crate) enum Given<A: Allocator = Global> {
+  Value(Operand<A>),
   /// In a whole composite: this member is null.
   Null,
   /// In a whole composite: this member is a composite too, and what its members hold is next.
@@ -69,13 +72,13 @@ pub(crate) enum Given {
   },
 }
 
-impl Given {
-  fn copy(&self) -> Result<Self, OutOfMemory> {
+impl<A: Allocator> Given<A> {
+  fn copy_in<B: Allocator + Clone>(&self, alloc: &B) -> Result<Given<B>, OutOfMemory> {
     Ok(match self {
-      Self::Value(v) => Self::Value(v.copy()?),
-      Self::Null => Self::Null,
-      Self::Inside => Self::Inside,
-      Self::Unstorable(v) => Self::Unstorable(UnstorableGiven {
+      Self::Value(v) => Given::Value(v.copy_in(alloc)?),
+      Self::Null => Given::Null,
+      Self::Inside => Given::Inside,
+      Self::Unstorable(v) => Given::Unstorable(UnstorableGiven {
         of: v.of,
         number: v.number,
       }),
@@ -119,19 +122,24 @@ pub(crate) fn cap(n: usize, limit: Limit) -> Result<(), Over> {
 
 /// A filter without its entity, or why it was not made: then nothing of it is left, for whoever
 /// checks it. Trusted code meets no panic, and no filter that was cut.
-pub struct RawFilter(Result<Made, Over>);
+pub struct RawFilter<A: Allocator = Global>(Result<Made<A>, Over>);
 
 /// A filter that was made. It has a node at least, for every row is an [`All`](Said::All) of none:
 /// a list without one is no filter, and never every row.
-pub(crate) struct Made {
-  nodes: Vec<Said>,
-  operands: Vec<Given>,
+pub(crate) struct Made<A: Allocator = Global> {
+  nodes: Vec<Said, A>,
+  operands: Vec<Given<A>, A>,
   bytes: usize,
 }
 
 const _: () = assert!(size_of::<Said>() <= 40, "a filter is a list of these");
 
-impl Made {
+impl<A: Allocator + Clone> Made<A> {
+  /// The memory in which it lies.
+  pub(crate) fn alloc(&self) -> A {
+    self.nodes.allocator().clone()
+  }
+
   /// Closed by that node, which stands behind all the others.
   fn closed(mut self, last: Said) -> Result<Self, Over> {
     cap(self.nodes.len() + 1, Limit::Nodes)?;
@@ -139,25 +147,25 @@ impl Made {
     Ok(self)
   }
 
-  /// The same once more.
-  pub(crate) fn copy(&self) -> Result<Self, OutOfMemory> {
-    Ok(Self {
-      nodes: copied(&self.nodes, |node| Ok(*node))?,
-      operands: copied(&self.operands, Given::copy)?,
+  /// The same in another memory.
+  pub(crate) fn copy_in<B: Allocator + Clone>(&self, alloc: &B) -> Result<Made<B>, OutOfMemory> {
+    Ok(Made {
+      nodes: copied(&self.nodes, |node| Ok(*node), alloc)?,
+      operands: copied(&self.operands, |v| v.copy_in(alloc), alloc)?,
       bytes: self.bytes,
     })
   }
 
   /// This and that.
   pub(crate) fn and(self, more: Self) -> Result<Self, Over> {
-    RawFilter::group([self, more].map(|f| RawFilter(Ok(f))), false).0
+    RawFilter(Ok(self)).with(RawFilter(Ok(more)), false).0
   }
 
   /// Puts in an operand of so many bytes. It is made once they are allowed.
   fn put(
     &mut self,
     len: usize,
-    make: impl FnOnce() -> Result<Given, OutOfMemory>,
+    make: impl FnOnce() -> Result<Given<A>, OutOfMemory>,
   ) -> Result<(), Over> {
     cap(len, Limit::OperandBytes)?;
     cap(self.bytes + len, Limit::Bytes)?;
@@ -172,8 +180,9 @@ impl Made {
     if let ValueRef::Number(_) = v {
       cap(len, Limit::NumberBytes)?
     }
+    let alloc = self.alloc();
     self.put(len, || {
-      let mut v = Operand::keep(v)?;
+      let mut v = Operand::keep(v, &alloc)?;
       if folded && let Operand::Text(v) = &mut v {
         v.as_mut_str().make_ascii_lowercase()
       }
@@ -218,7 +227,7 @@ impl Made {
   }
 
   /// Adds the nodes of another; those of a group of this sort stand for the group.
-  fn take(&mut self, more: RawFilter, any: bool) -> Result<(), Over> {
+  fn take(&mut self, more: RawFilter<A>, any: bool) -> Result<(), Over> {
     let mut more = more.0?;
     more.nodes.pop_if(|last| match last {
       Said::Any(_) => any,
@@ -244,12 +253,12 @@ impl Made {
 }
 
 /// Where there is no room for the copy, the copy says so.
-impl Clone for RawFilter {
+impl<A: Allocator + Clone> Clone for RawFilter<A> {
   fn clone(&self) -> Self {
-    Self(match &self.0 {
-      Ok(made) => made.copy().map_err(Over::from),
-      Err(over) => Err(*over),
-    })
+    match &self.0 {
+      Ok(made) => self.copy_in(&made.alloc()),
+      Err(over) => Self(Err(*over)),
+    }
   }
 }
 
@@ -268,17 +277,35 @@ impl TestSaid {
   }
 }
 
-impl RawFilter {
+impl<A: Allocator + Clone> RawFilter<A> {
   /// The filter, or why it was not made. There is no other way to what it says.
-  pub(crate) fn into_made(self) -> Result<Made, Over> {
+  pub(crate) fn into_made(self) -> Result<Made<A>, Over> {
     self.0
   }
 
+  /// The same in another memory.
+  fn copy_in<B: Allocator + Clone>(&self, alloc: &B) -> RawFilter<B> {
+    RawFilter(match &self.0 {
+      Ok(made) => made.copy_in(alloc).map_err(Over::from),
+      Err(over) => Err(*over),
+    })
+  }
+
+  /// This and another.
+  fn with(self, other: Self, any: bool) -> Self {
+    // whichever: a group asks it only where it has no filter
+    let alloc = match (&self.0, &other.0) {
+      (Ok(made), _) | (_, Ok(made)) => made.alloc(),
+      (Err(a), Err(b)) => return Self(Err(a.or(*b))),
+    };
+    Self::group([self, other], any, alloc)
+  }
+
   /// `f` gathers all but the last node, and gives that one.
-  fn made(f: impl FnOnce(&mut Made) -> Result<Said, Over>) -> Self {
+  fn made(alloc: A, f: impl FnOnce(&mut Made<A>) -> Result<Said, Over>) -> Self {
     let mut out = Made {
-      nodes: Vec::new(),
-      operands: Vec::new(),
+      nodes: Vec::new_in(alloc.clone()),
+      operands: Vec::new_in(alloc),
       bytes: 0,
     };
     let last = f(&mut out);
@@ -294,22 +321,22 @@ impl RawFilter {
   }
 
   /// `f` gathers the operands.
-  fn test(test: TestSaid, f: impl FnOnce(&mut Made) -> Result<(), Over>) -> Self {
-    Self::made(|out| {
+  fn test(test: TestSaid, alloc: A, f: impl FnOnce(&mut Made<A>) -> Result<(), Over>) -> Self {
+    Self::made(alloc, |out| {
       f(out)?;
       let count = out.operands.len() as u32;
       Ok(Said::Test(TestSaid { count, ..test }))
     })
   }
 
-  fn null(on: Subject, negated: bool) -> Self {
+  fn null(on: Subject, negated: bool, alloc: A) -> Self {
     let test = TestSaid::new(on, Op::Null);
-    Self::test(TestSaid { negated, ..test }, |_| Ok(()))
+    Self::test(TestSaid { negated, ..test }, alloc, |_| Ok(()))
   }
 
-  fn bits<K: Scalar>(on: Subject, op: Op, mask: &K::Value, negated: bool) -> Self {
+  fn bits<K: Scalar>(on: Subject, op: Op, mask: &K::Value, negated: bool, alloc: A) -> Self {
     let test = TestSaid::new(on, op);
-    Self::test(TestSaid { negated, ..test }, |out| {
+    Self::test(TestSaid { negated, ..test }, alloc, |out| {
       out.give::<K>(mask, false)
     })
   }
@@ -319,6 +346,7 @@ impl RawFilter {
     of: impl IntoIterator<Item = S::Operand>,
     folded: bool,
     negated: bool,
+    alloc: A,
   ) -> Self {
     let of = of.into_iter();
     let test = TestSaid {
@@ -326,7 +354,7 @@ impl RawFilter {
       folded,
       ..TestSaid::new(on, Op::In)
     };
-    Self::test(test, |out| {
+    Self::test(test, alloc, |out| {
       let least = of.size_hint().0;
       cap(least, Limit::Items)?;
       // a single one is measured before anything is asked for
@@ -341,12 +369,17 @@ impl RawFilter {
     })
   }
 
-  fn range<K: Scalar>(on: Subject, low: Bound<&K::Value>, high: Bound<&K::Value>) -> Self {
+  fn range<K: Scalar>(
+    on: Subject,
+    low: Bound<&K::Value>,
+    high: Bound<&K::Value>,
+    alloc: A,
+  ) -> Self {
     let test = TestSaid {
       edges: (low.map(|_| ()), high.map(|_| ())),
       ..TestSaid::new(on, Op::Range)
     };
-    Self::test(test, |out| {
+    Self::test(test, alloc, |out| {
       for v in [low, high] {
         if let Bound::Included(v) | Bound::Excluded(v) = v {
           out.give::<K>(v, false)?
@@ -357,7 +390,7 @@ impl RawFilter {
   }
 
   /// The texts that begin with `p`: from that on, up to the first after all of them.
-  fn starts(on: Subject, p: &str, folded: bool) -> Self {
+  fn starts(on: Subject, p: &str, folded: bool, alloc: A) -> Self {
     let next = after(p, folded);
     let high = next.map_or(Bound::Unbounded, |_| Bound::Excluded(()));
     let test = TestSaid {
@@ -365,7 +398,7 @@ impl RawFilter {
       edges: (Bound::Included(()), high),
       ..TestSaid::new(on, Op::Range)
     };
-    Self::test(test, |out| {
+    Self::test(test, alloc.clone(), |out| {
       let len = next.map_or(0, |(same, next)| same.len() + next.len_utf8());
       cap(len, Limit::OperandBytes)?;
       out.keep(ValueRef::Text(p), folded)?;
@@ -373,7 +406,8 @@ impl RawFilter {
         return Ok(());
       };
       out.put(len, || {
-        let mut end = Utf8BytesMut::try_with_capacity(len).map_err(|_| OutOfMemory)?;
+        let end = Utf8BytesMut::try_with_capacity_in(len, alloc);
+        let mut end = end.map_err(|_| OutOfMemory)?;
         end.push_str(same);
         if folded {
           end.as_mut_str().make_ascii_lowercase()
@@ -386,21 +420,21 @@ impl RawFilter {
   }
 
   /// A text that stands in a value, or at its end.
-  fn text(on: Subject, op: Op, needle: &str, folded: bool) -> Self {
+  fn text(on: Subject, op: Op, needle: &str, folded: bool, alloc: A) -> Self {
     let test = TestSaid::new(on, op);
-    Self::test(TestSaid { folded, ..test }, |out| {
+    Self::test(TestSaid { folded, ..test }, alloc, |out| {
       out.keep(ValueRef::Text(needle), folded)
     })
   }
 
-  fn group(of: impl IntoIterator<Item = Self>, any: bool) -> Self {
+  fn group(of: impl IntoIterator<Item = Self>, any: bool, alloc: A) -> Self {
     let mut of = of.into_iter();
     let (first, second) = match (of.next(), of.next()) {
       (Some(one), None) => return one,
       two => two,
     };
     let mut of = first.into_iter().chain(second).chain(of);
-    Self::made(|out| {
+    Self::made(alloc, |out| {
       match of.try_for_each(|f| out.take(f, any)) {
         // another may hold a limit, and of two reasons that one is said. So the word does not
         // follow from the order of the filters. The cap on nodes ends the search
@@ -436,9 +470,9 @@ impl RawFilter {
   }
 
   /// There is a visible row.
-  fn found(at: Steps) -> Self {
+  fn found(at: Steps, alloc: A) -> Self {
     let by = Quant::Found;
-    Self::made(|_| Ok(Said::Through(ThroughSaid { at, by, len: 0 })))
+    Self::made(alloc, |_| Ok(Said::Through(ThroughSaid { at, by, len: 0 })))
   }
 }
 
@@ -463,7 +497,7 @@ fn after(p: &str, folded: bool) -> Option<(&str, char)> {
 }
 
 /// It shows what is asked, and no operand: one may be a secret.
-impl fmt::Debug for RawFilter {
+impl<A: Allocator> fmt::Debug for RawFilter<A> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match &self.0 {
       Ok(made) => made.fmt(f),
@@ -473,7 +507,7 @@ impl fmt::Debug for RawFilter {
   }
 }
 
-impl fmt::Debug for Made {
+impl<A: Allocator> fmt::Debug for Made<A> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     let mut out = f.debug_list();
     for n in &self.nodes {
@@ -532,7 +566,7 @@ impl fmt::Display for Within<'_> {
   }
 }
 
-impl fmt::Debug for Given {
+impl<A: Allocator> fmt::Debug for Given<A> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
       Self::Value(v) => v.fmt(f),
@@ -549,19 +583,20 @@ impl fmt::Debug for Given {
 /// A condition on `E`: an entity's rows, or a collection's elements. Every row it is asked of
 /// passes it, fails it, or has a null where it needs a value, and does neither.
 ///
-/// Where no memory is left for it, the filter says so to whoever checks it, and holds nothing else.
-/// No operator ends the process, nor does `clone`, and none returns a `Result`.
+/// It lies in the memory of `A`. Where that has no room left, the filter says so to whoever checks
+/// it, and holds nothing else: no operator ends the process, nor does `clone`, and none returns a
+/// `Result`.
 #[derive(View)]
 #[view(view = none, skip(get))]
-pub struct Filter<E> {
+pub struct Filter<E, A: Allocator = Global> {
   /// The filter without its entity.
   #[view(into(vis = pub(crate)))]
-  raw: RawFilter,
+  raw: RawFilter<A>,
   of: PhantomData<fn() -> E>,
 }
 
-impl<E> From<RawFilter> for Filter<E> {
-  fn from(raw: RawFilter) -> Self {
+impl<E, A: Allocator> From<RawFilter<A>> for Filter<E, A> {
+  fn from(raw: RawFilter<A>) -> Self {
     Self {
       raw,
       of: PhantomData,
@@ -569,13 +604,13 @@ impl<E> From<RawFilter> for Filter<E> {
   }
 }
 
-impl<E> Clone for Filter<E> {
+impl<E, A: Allocator + Clone> Clone for Filter<E, A> {
   fn clone(&self) -> Self {
     self.raw.clone().into()
   }
 }
 
-impl<E> fmt::Debug for Filter<E> {
+impl<E, A: Allocator> fmt::Debug for Filter<E, A> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     self.raw.fmt(f)
   }
@@ -584,32 +619,60 @@ impl<E> fmt::Debug for Filter<E> {
 impl<E> Filter<E> {
   /// Every row.
   pub fn always() -> Self {
-    Self::all([])
+    Self::always_in(Global)
   }
 
   /// No row.
   pub fn never() -> Self {
-    Self::any([])
+    Self::never_in(Global)
   }
 
   /// Every one of these. None of them: every row.
   pub fn all(of: impl IntoIterator<Item = Self>) -> Self {
-    RawFilter::group(of.into_iter().map(|f| f.raw), false).into()
+    Self::all_in(of, Global)
   }
 
   /// One of these at least. None of them: no row.
   pub fn any(of: impl IntoIterator<Item = Self>) -> Self {
-    RawFilter::group(of.into_iter().map(|f| f.raw), true).into()
+    Self::any_in(of, Global)
+  }
+}
+
+impl<E, A: Allocator + Clone> Filter<E, A> {
+  /// Every row, said in that memory.
+  pub fn always_in(alloc: A) -> Self {
+    Self::all_in([], alloc)
+  }
+
+  /// No row, said in that memory.
+  pub fn never_in(alloc: A) -> Self {
+    Self::any_in([], alloc)
+  }
+
+  /// Every one of these, as [`all`](Filter::all). What they lie in is asked for more room, and
+  /// `alloc` only where there are none.
+  pub fn all_in(of: impl IntoIterator<Item = Self>, alloc: A) -> Self {
+    RawFilter::group(of.into_iter().map(|f| f.raw), false, alloc).into()
+  }
+
+  /// One of these at least, as [`any`](Filter::any), and for memory as [`all_in`](Self::all_in).
+  pub fn any_in(of: impl IntoIterator<Item = Self>, alloc: A) -> Self {
+    RawFilter::group(of.into_iter().map(|f| f.raw), true, alloc).into()
+  }
+
+  /// The same filter in another memory.
+  pub fn copy_in<B: Allocator + Clone>(&self, alloc: B) -> Filter<E, B> {
+    self.raw.copy_in(&alloc).into()
   }
 
   /// This and that.
   pub fn and(self, other: Self) -> Self {
-    Self::all([self, other])
+    self.raw.with(other.raw, false).into()
   }
 
   /// This, or that, or both.
   pub fn or(self, other: Self) -> Self {
-    Self::any([self, other])
+    self.raw.with(other.raw, true).into()
   }
 
   /// The rows that fail this one. A row that has a null where it needs a value is not among them.
@@ -619,7 +682,7 @@ impl<E> Filter<E> {
   }
 }
 
-impl<E> Not for Filter<E> {
+impl<E, A: Allocator + Clone> Not for Filter<E, A> {
   type Output = Self;
 
   fn not(self) -> Self {
@@ -627,13 +690,13 @@ impl<E> Not for Filter<E> {
   }
 }
 
-impl<R, S, N> Path<R, S, N> {
-  const fn on(self) -> Subject {
+impl<R, S, N, A: Allocator + Clone> Path<R, S, N, A> {
+  fn on(&self) -> Subject {
     Subject::Member(self.at())
   }
 
   /// It is that value.
-  pub fn eq(self, v: S::Operand) -> Filter<R>
+  pub fn eq(self, v: S::Operand) -> Filter<R, A>
   where
     S: Compared<Ops: HasEq>,
   {
@@ -641,7 +704,7 @@ impl<R, S, N> Path<R, S, N> {
   }
 
   /// It is another value.
-  pub fn ne(self, v: S::Operand) -> Filter<R>
+  pub fn ne(self, v: S::Operand) -> Filter<R, A>
   where
     S: Compared<Ops: HasEq>,
   {
@@ -649,50 +712,50 @@ impl<R, S, N> Path<R, S, N> {
   }
 
   /// It is one of those values. None of them: no row.
-  pub fn is_in(self, of: impl IntoIterator<Item = S::Operand>) -> Filter<R>
+  pub fn is_in(self, of: impl IntoIterator<Item = S::Operand>) -> Filter<R, A>
   where
     S: Compared<Ops: HasEq>,
   {
-    RawFilter::list::<S>(self.on(), of, false, false).into()
+    RawFilter::list::<S>(self.on(), of, false, false, self.into_alloc()).into()
   }
 
   /// It is none of those values. None of them: every row.
-  pub fn not_in(self, of: impl IntoIterator<Item = S::Operand>) -> Filter<R>
+  pub fn not_in(self, of: impl IntoIterator<Item = S::Operand>) -> Filter<R, A>
   where
     S: Compared<Ops: HasEq>,
   {
-    RawFilter::list::<S>(self.on(), of, false, true).into()
+    RawFilter::list::<S>(self.on(), of, false, true, self.into_alloc()).into()
   }
 
   /// It is null.
-  pub fn is_null(self) -> Filter<R>
+  pub fn is_null(self) -> Filter<R, A>
   where
     N: CanBeNull,
   {
-    RawFilter::null(self.on(), false).into()
+    RawFilter::null(self.on(), false, self.into_alloc()).into()
   }
 
   /// It is not null.
-  pub fn is_present(self) -> Filter<R>
+  pub fn is_present(self) -> Filter<R, A>
   where
     N: CanBeNull,
   {
-    RawFilter::null(self.on(), true).into()
+    RawFilter::null(self.on(), true, self.into_alloc()).into()
   }
 
   /// It is another value, or null.
-  pub fn differs_from(self, v: S::Operand) -> Filter<R>
+  pub fn differs_from(self, v: S::Operand) -> Filter<R, A>
   where
     S: Compared<Ops: HasEq>,
     N: CanBeNull,
   {
-    self.ne(v).or(self.is_null())
+    self.clone().ne(v).or(self.is_null())
   }
 }
 
-impl<R, K: Scalar, N> Path<R, K, N> {
+impl<R, K: Scalar, N, A: Allocator + Clone> Path<R, K, N, A> {
   /// It lies below.
-  pub fn lt(self, v: K::Value) -> Filter<R>
+  pub fn lt(self, v: K::Value) -> Filter<R, A>
   where
     K::Ops: HasOrd,
   {
@@ -700,7 +763,7 @@ impl<R, K: Scalar, N> Path<R, K, N> {
   }
 
   /// It lies below, or is that value.
-  pub fn le(self, v: K::Value) -> Filter<R>
+  pub fn le(self, v: K::Value) -> Filter<R, A>
   where
     K::Ops: HasOrd,
   {
@@ -708,7 +771,7 @@ impl<R, K: Scalar, N> Path<R, K, N> {
   }
 
   /// It lies above.
-  pub fn gt(self, v: K::Value) -> Filter<R>
+  pub fn gt(self, v: K::Value) -> Filter<R, A>
   where
     K::Ops: HasOrd,
   {
@@ -716,7 +779,7 @@ impl<R, K: Scalar, N> Path<R, K, N> {
   }
 
   /// It lies above, or is that value.
-  pub fn ge(self, v: K::Value) -> Filter<R>
+  pub fn ge(self, v: K::Value) -> Filter<R, A>
   where
     K::Ops: HasOrd,
   {
@@ -725,19 +788,19 @@ impl<R, K: Scalar, N> Path<R, K, N> {
 
   /// It lies in that range, whose start is in it and whose end is not. One that ends before it
   /// starts is refused where the filter is checked; one that ends where it starts has no row.
-  pub fn in_range(self, of: Range<K::Value>) -> Filter<R>
+  pub fn in_range(self, of: Range<K::Value>) -> Filter<R, A>
   where
     K::Ops: HasOrd,
   {
     self.lies(Bound::Included(&of.start), Bound::Excluded(&of.end))
   }
 
-  fn lies(self, low: Bound<&K::Value>, high: Bound<&K::Value>) -> Filter<R> {
-    RawFilter::range::<K>(self.on(), low, high).into()
+  fn lies(self, low: Bound<&K::Value>, high: Bound<&K::Value>) -> Filter<R, A> {
+    RawFilter::range::<K>(self.on(), low, high, self.into_alloc()).into()
   }
 
   /// Every bit of `mask` is set. No bit in the mask: every value.
-  pub fn has_all(self, mask: K::Value) -> Filter<R>
+  pub fn has_all(self, mask: K::Value) -> Filter<R, A>
   where
     K::Ops: HasBits,
   {
@@ -745,7 +808,7 @@ impl<R, K: Scalar, N> Path<R, K, N> {
   }
 
   /// A bit of `mask` is set. No bit in the mask: no value.
-  pub fn has_any(self, mask: K::Value) -> Filter<R>
+  pub fn has_any(self, mask: K::Value) -> Filter<R, A>
   where
     K::Ops: HasBits,
   {
@@ -753,43 +816,43 @@ impl<R, K: Scalar, N> Path<R, K, N> {
   }
 
   /// No bit of `mask` is set.
-  pub fn has_none(self, mask: K::Value) -> Filter<R>
+  pub fn has_none(self, mask: K::Value) -> Filter<R, A>
   where
     K::Ops: HasBits,
   {
     self.bits(Op::HasAny, mask, true)
   }
 
-  fn bits(self, op: Op, mask: K::Value, not: bool) -> Filter<R> {
-    RawFilter::bits::<K>(self.on(), op, &mask, not).into()
+  fn bits(self, op: Op, mask: K::Value, not: bool) -> Filter<R, A> {
+    RawFilter::bits::<K>(self.on(), op, &mask, not, self.into_alloc()).into()
   }
 
   /// It begins with that text.
-  pub fn starts_with(self, text: &str) -> Filter<R>
+  pub fn starts_with(self, text: &str) -> Filter<R, A>
   where
     K::Ops: HasText,
   {
-    RawFilter::starts(self.on(), text, false).into()
+    RawFilter::starts(self.on(), text, false, self.into_alloc()).into()
   }
 
   /// It ends with that text.
-  pub fn ends_with(self, text: &str) -> Filter<R>
+  pub fn ends_with(self, text: &str) -> Filter<R, A>
   where
     K::Ops: HasText,
   {
-    RawFilter::text(self.on(), Op::Suffix, text, false).into()
+    RawFilter::text(self.on(), Op::Suffix, text, false, self.into_alloc()).into()
   }
 
   /// That text stands in it.
-  pub fn contains(self, text: &str) -> Filter<R>
+  pub fn contains(self, text: &str) -> Filter<R, A>
   where
     K::Ops: HasText,
   {
-    RawFilter::text(self.on(), Op::Infix, text, false).into()
+    RawFilter::text(self.on(), Op::Infix, text, false, self.into_alloc()).into()
   }
 
   /// The same member, with `A` to `Z` read as `a` to `z` in it and in what it is compared with.
-  pub const fn ascii_ci(self) -> AsciiCi<R, K, N>
+  pub const fn ascii_ci(self) -> AsciiCi<R, K, N, A>
   where
     K::Ops: HasText,
   {
@@ -798,13 +861,21 @@ impl<R, K: Scalar, N> Path<R, K, N> {
 }
 
 /// A text member whose case is not looked at, `A` to `Z` alone: [`Path::ascii_ci`].
-pub struct AsciiCi<R, K, N>(Path<R, K, N>);
+pub struct AsciiCi<R, K, N, A = Heap>(Path<R, K, N, A>);
 
-marked!(AsciiCi < R, K, N > 0);
+impl<R, K, N, A: Clone> Clone for AsciiCi<R, K, N, A> {
+  fn clone(&self) -> Self {
+    Self(self.0.clone())
+  }
+}
 
-impl<R, K: Scalar, N> AsciiCi<R, K, N> {
+impl<R, K, N, A: Copy> Copy for AsciiCi<R, K, N, A> {}
+
+marked!(@debug AsciiCi<R, K, N, A> 0);
+
+impl<R, K: Scalar, N, A: Allocator + Clone> AsciiCi<R, K, N, A> {
   /// It is that text.
-  pub fn eq(self, v: K::Value) -> Filter<R>
+  pub fn eq(self, v: K::Value) -> Filter<R, A>
   where
     K::Ops: HasEq,
   {
@@ -812,7 +883,7 @@ impl<R, K: Scalar, N> AsciiCi<R, K, N> {
   }
 
   /// It is another text.
-  pub fn ne(self, v: K::Value) -> Filter<R>
+  pub fn ne(self, v: K::Value) -> Filter<R, A>
   where
     K::Ops: HasEq,
   {
@@ -820,34 +891,34 @@ impl<R, K: Scalar, N> AsciiCi<R, K, N> {
   }
 
   /// It is one of those texts.
-  pub fn is_in(self, of: impl IntoIterator<Item = K::Value>) -> Filter<R>
+  pub fn is_in(self, of: impl IntoIterator<Item = K::Value>) -> Filter<R, A>
   where
     K::Ops: HasEq,
   {
-    RawFilter::list::<K>(self.0.on(), of, true, false).into()
+    RawFilter::list::<K>(self.0.on(), of, true, false, self.0.into_alloc()).into()
   }
 
   /// It is none of those texts.
-  pub fn not_in(self, of: impl IntoIterator<Item = K::Value>) -> Filter<R>
+  pub fn not_in(self, of: impl IntoIterator<Item = K::Value>) -> Filter<R, A>
   where
     K::Ops: HasEq,
   {
-    RawFilter::list::<K>(self.0.on(), of, true, true).into()
+    RawFilter::list::<K>(self.0.on(), of, true, true, self.0.into_alloc()).into()
   }
 
   /// It begins with that text.
-  pub fn starts_with(self, text: &str) -> Filter<R> {
-    RawFilter::starts(self.0.on(), text, true).into()
+  pub fn starts_with(self, text: &str) -> Filter<R, A> {
+    RawFilter::starts(self.0.on(), text, true, self.0.into_alloc()).into()
   }
 
   /// It ends with that text.
-  pub fn ends_with(self, text: &str) -> Filter<R> {
-    RawFilter::text(self.0.on(), Op::Suffix, text, true).into()
+  pub fn ends_with(self, text: &str) -> Filter<R, A> {
+    RawFilter::text(self.0.on(), Op::Suffix, text, true, self.0.into_alloc()).into()
   }
 
   /// That text stands in it.
-  pub fn contains(self, text: &str) -> Filter<R> {
-    RawFilter::text(self.0.on(), Op::Infix, text, true).into()
+  pub fn contains(self, text: &str) -> Filter<R, A> {
+    RawFilter::text(self.0.on(), Op::Infix, text, true, self.0.into_alloc()).into()
   }
 }
 
@@ -866,11 +937,11 @@ pub trait Ranged: Composite {
 
 type PointOf<C> = <<C as Ranged>::Point as Scalar>::Value;
 
-type End<R, C, N> = Path<R, <C as Ranged>::Point, <N as NullState>::Or<Never>>;
+type End<R, C, N, A> = Path<R, <C as Ranged>::Point, <N as NullState>::Or<Never>, A>;
 
-impl<R: Members, C: Ranged, N: NullState> Path<R, Whole<C>, N> {
+impl<R: Members, C: Ranged, N: NullState, A: Allocator + Clone> Path<R, Whole<C>, N, A> {
   /// They share an instant.
-  pub fn overlaps(self, with: Range<PointOf<C>>) -> Filter<R>
+  pub fn overlaps(self, with: Range<PointOf<C>>) -> Filter<R, A>
   where
     C::Guarding: ReachedFrom<R::Guarding>,
   {
@@ -881,18 +952,18 @@ impl<R: Members, C: Ranged, N: NullState> Path<R, Whole<C>, N> {
         Bound::Excluded(b)
       };
       let runs_on = end.lies(Bound::Excluded(a), Bound::Unbounded);
-      let begins = start.lies(Bound::Included(a), Bound::Unbounded);
+      let begins = start.clone().lies(Bound::Included(a), Bound::Unbounded);
       start.lies(Bound::Unbounded, last).and(runs_on.or(begins))
     })
   }
 
   /// It has all of that range in it.
-  pub fn encloses(self, other: Range<PointOf<C>>) -> Filter<R>
+  pub fn encloses(self, other: Range<PointOf<C>>) -> Filter<R, A>
   where
     C::Guarding: ReachedFrom<R::Guarding>,
   {
     self.stretch(&other, |start, end, a, b, instant| {
-      let begins = start.lies(Bound::Unbounded, Bound::Included(a));
+      let begins = start.clone().lies(Bound::Unbounded, Bound::Included(a));
       if instant {
         let at = start.lies(Bound::Included(a), Bound::Unbounded);
         begins.and(end.lies(Bound::Excluded(a), Bound::Unbounded).or(at))
@@ -903,7 +974,7 @@ impl<R: Members, C: Ranged, N: NullState> Path<R, Whole<C>, N> {
   }
 
   /// That range has all of it.
-  pub fn enclosed_by(self, other: Range<PointOf<C>>) -> Filter<R>
+  pub fn enclosed_by(self, other: Range<PointOf<C>>) -> Filter<R, A>
   where
     C::Guarding: ReachedFrom<R::Guarding>,
   {
@@ -924,12 +995,13 @@ impl<R: Members, C: Ranged, N: NullState> Path<R, Whole<C>, N> {
   fn stretch(
     self,
     of: &Range<PointOf<C>>,
-    f: impl FnOnce(End<R, C, N>, End<R, C, N>, &PointOf<C>, &PointOf<C>, bool) -> Filter<R>,
-  ) -> Filter<R>
+    f: impl FnOnce(End<R, C, N, A>, End<R, C, N, A>, &PointOf<C>, &PointOf<C>, bool) -> Filter<R, A>,
+  ) -> Filter<R, A>
   where
     C::Guarding: ReachedFrom<R::Guarding>,
   {
-    let (start, end) = (self.then(C::START), self.then(C::END));
+    let edge = |to: Steps| Path::over_in(self.at().then(to), self.clone().into_alloc());
+    let (start, end) = (edge(C::START.at()), edge(C::END.at()));
     let [a, b]: [ValueRef<'_>; 2] = [&of.start, &of.end].map(|v| C::Point::lower(v).into());
     match a.partial_cmp(&b) {
       Some(Ordering::Less) => f(start, end, &of.start, &of.end, false),
@@ -939,9 +1011,9 @@ impl<R: Members, C: Ranged, N: NullState> Path<R, Whole<C>, N> {
   }
 }
 
-impl<R: Members, S: Shape, O, N> Path<R, List<S, O>, N> {
+impl<R: Members, S: Shape, O, N, A: Allocator + Clone> Path<R, List<S, O>, N, A> {
   /// An element meets the condition.
-  pub fn any(self, p: Filter<S::About>) -> Filter<R>
+  pub fn any<B: Allocator + Clone>(self, p: Filter<S::About, B>) -> Filter<R, B>
   where
     S::Guarding: ReachedFrom<R::Guarding>,
   {
@@ -949,7 +1021,7 @@ impl<R: Members, S: Shape, O, N> Path<R, List<S, O>, N> {
   }
 
   /// Every element meets it. It holds where there is none.
-  pub fn all(self, p: Filter<S::About>) -> Filter<R>
+  pub fn all<B: Allocator + Clone>(self, p: Filter<S::About, B>) -> Filter<R, B>
   where
     S::Guarding: ReachedFrom<R::Guarding>,
   {
@@ -957,7 +1029,7 @@ impl<R: Members, S: Shape, O, N> Path<R, List<S, O>, N> {
   }
 
   /// No element meets it.
-  pub fn none(self, p: Filter<S::About>) -> Filter<R>
+  pub fn none<B: Allocator + Clone>(self, p: Filter<S::About, B>) -> Filter<R, B>
   where
     S::Guarding: ReachedFrom<R::Guarding>,
   {
@@ -965,21 +1037,25 @@ impl<R: Members, S: Shape, O, N> Path<R, List<S, O>, N> {
   }
 
   /// It has no element.
-  pub fn is_empty(self) -> Filter<R> {
-    let any = Filter::<S>::always().raw.through(self.at(), Quant::Any);
+  pub fn is_empty(self) -> Filter<R, A> {
+    let at = self.at();
+    let any = Filter::<S, A>::always_in(self.into_alloc())
+      .raw
+      .through(at, Quant::Any);
     any.not().into()
   }
 
   /// How many elements it has, a null one counted.
-  pub const fn count(self) -> Count<R> {
+  pub fn count(self) -> Count<R, A> {
     Count {
       at: self.at(),
+      alloc: self.into_alloc(),
       of: PhantomData,
     }
   }
 
   /// That value is among them.
-  pub fn has(self, v: <S::Core as Compared>::Operand) -> Filter<R>
+  pub fn has(self, v: <S::Core as Compared>::Operand) -> Filter<R, A>
   where
     S::Core: Compared<Ops: HasEq>,
   {
@@ -987,114 +1063,180 @@ impl<R: Members, S: Shape, O, N> Path<R, List<S, O>, N> {
   }
 
   /// Each of those values is among them. No value: every row.
-  pub fn has_all(self, of: impl IntoIterator<Item = <S::Core as Compared>::Operand>) -> Filter<R>
+  pub fn has_all(self, of: impl IntoIterator<Item = <S::Core as Compared>::Operand>) -> Filter<R, A>
   where
     S::Core: Compared<Ops: HasEq>,
   {
-    Filter::all(of.into_iter().map(|v| self.has(v)))
+    let alloc = self.clone().into_alloc();
+    Filter::all_in(of.into_iter().map(|v| self.clone().has(v)), alloc)
   }
 
   /// One of those values is among them.
-  pub fn has_any(self, of: impl IntoIterator<Item = <S::Core as Compared>::Operand>) -> Filter<R>
+  pub fn has_any(self, of: impl IntoIterator<Item = <S::Core as Compared>::Operand>) -> Filter<R, A>
   where
     S::Core: Compared<Ops: HasEq>,
   {
     let on = Subject::Member(Steps::NONE);
-    let one = RawFilter::list::<S::Core>(on, of, false, false);
-    one.through(self.at(), Quant::Any).into()
+    let at = self.at();
+    let one = RawFilter::list::<S::Core>(on, of, false, false, self.into_alloc());
+    one.through(at, Quant::Any).into()
   }
 
   /// Every element is one of those values.
-  pub fn within_set(self, of: impl IntoIterator<Item = <S::Core as Compared>::Operand>) -> Filter<R>
+  pub fn within_set(
+    self,
+    of: impl IntoIterator<Item = <S::Core as Compared>::Operand>,
+  ) -> Filter<R, A>
   where
     S::Core: Compared<Ops: HasEq>,
   {
     let on = Subject::Member(Steps::NONE);
-    let one = RawFilter::list::<S::Core>(on, of, false, false);
-    one.through(self.at(), Quant::All).into()
+    let at = self.at();
+    let one = RawFilter::list::<S::Core>(on, of, false, false, self.into_alloc());
+    one.through(at, Quant::All).into()
   }
 }
 
 /// How many elements a collection has, or how many visible rows a relation leads to. A collection
 /// that is null has no number, and no order goes by one.
-pub struct Count<R> {
+pub struct Count<R, A = Heap> {
   at: Steps,
+  alloc: A,
   of: PhantomData<fn() -> R>,
 }
 
-marked!(Count<R> at);
+marked!(Count<R; A> at);
 
-impl<R> Count<R> {
+impl<R, A: Allocator + Clone> Count<R, A> {
   /// They are so many.
-  pub fn eq(self, n: u64) -> Filter<R> {
+  pub fn eq(self, n: u64) -> Filter<R, A> {
     self.is_in([n])
   }
 
   /// They are not so many.
-  pub fn ne(self, n: u64) -> Filter<R> {
+  pub fn ne(self, n: u64) -> Filter<R, A> {
     self.not_in([n])
   }
 
   /// They are as many as one of those says.
-  pub fn is_in(self, of: impl IntoIterator<Item = u64>) -> Filter<R> {
-    self.is(RawFilter::list::<u64>(Subject::Count, of, false, false))
+  pub fn is_in(self, of: impl IntoIterator<Item = u64>) -> Filter<R, A> {
+    let alloc = self.alloc.clone();
+    self.is(RawFilter::list::<u64>(
+      Subject::Count,
+      of,
+      false,
+      false,
+      alloc,
+    ))
   }
 
   /// They are as many as none of those says.
-  pub fn not_in(self, of: impl IntoIterator<Item = u64>) -> Filter<R> {
-    self.is(RawFilter::list::<u64>(Subject::Count, of, false, true))
+  pub fn not_in(self, of: impl IntoIterator<Item = u64>) -> Filter<R, A> {
+    let alloc = self.alloc.clone();
+    self.is(RawFilter::list::<u64>(
+      Subject::Count,
+      of,
+      false,
+      true,
+      alloc,
+    ))
   }
 
   /// They are fewer.
-  pub fn lt(self, n: u64) -> Filter<R> {
+  pub fn lt(self, n: u64) -> Filter<R, A> {
     self.lies(Bound::Unbounded, Bound::Excluded(&n))
   }
 
   /// They are fewer, or so many.
-  pub fn le(self, n: u64) -> Filter<R> {
+  pub fn le(self, n: u64) -> Filter<R, A> {
     self.lies(Bound::Unbounded, Bound::Included(&n))
   }
 
   /// They are more.
-  pub fn gt(self, n: u64) -> Filter<R> {
+  pub fn gt(self, n: u64) -> Filter<R, A> {
     self.lies(Bound::Excluded(&n), Bound::Unbounded)
   }
 
   /// They are more, or so many.
-  pub fn ge(self, n: u64) -> Filter<R> {
+  pub fn ge(self, n: u64) -> Filter<R, A> {
     self.lies(Bound::Included(&n), Bound::Unbounded)
   }
 
-  fn lies(self, low: Bound<&u64>, high: Bound<&u64>) -> Filter<R> {
-    self.is(RawFilter::range::<u64>(Subject::Count, low, high))
+  fn lies(self, low: Bound<&u64>, high: Bound<&u64>) -> Filter<R, A> {
+    let alloc = self.alloc.clone();
+    self.is(RawFilter::range::<u64>(Subject::Count, low, high, alloc))
   }
 
-  fn is(self, test: RawFilter) -> Filter<R> {
+  fn is(self, test: RawFilter<A>) -> Filter<R, A> {
     test.through(self.at, Quant::Count).into()
   }
 }
 
-impl<S, T, M> Link<S, T, M> {
-  fn through(self, p: RawFilter, by: Quant) -> Filter<S> {
-    p.through(self.at(), by).into()
-  }
-
+impl<S, T, M, A: Allocator + Clone> Link<S, T, M, A> {
   /// There is a visible row, and it meets the condition. Under `not` there is one that fails it.
-  pub fn is(self, p: Filter<T>) -> Filter<S>
+  pub fn is<B: Allocator + Clone>(self, p: Filter<T, B>) -> Filter<S, B>
   where
     M: ToOne,
   {
-    self.through(p.raw, Quant::Is)
+    p.raw.through(self.at(), Quant::Is).into()
   }
 
   /// There is a visible row.
-  pub fn is_found(self) -> Filter<S>
+  pub fn is_found(self) -> Filter<S, A>
   where
     M: ToOne,
   {
-    RawFilter::found(self.at()).into()
+    let at = self.at();
+    RawFilter::found(at, self.into_alloc()).into()
   }
 
+  /// A visible row meets the condition.
+  pub fn any<B: Allocator + Clone>(self, p: Filter<T, B>) -> Filter<S, B>
+  where
+    M: ToMany,
+  {
+    p.raw.through(self.at(), Quant::Any).into()
+  }
+
+  /// Every visible row meets it. It holds where there is none.
+  pub fn all<B: Allocator + Clone>(self, p: Filter<T, B>) -> Filter<S, B>
+  where
+    M: ToMany,
+  {
+    p.raw.through(self.at(), Quant::All).into()
+  }
+
+  /// No visible row meets it.
+  pub fn none<B: Allocator + Clone>(self, p: Filter<T, B>) -> Filter<S, B>
+  where
+    M: ToMany,
+  {
+    self.any(p).not()
+  }
+
+  /// There is no visible row.
+  pub fn is_empty(self) -> Filter<S, A>
+  where
+    M: ToMany,
+  {
+    let always = Filter::always_in(self.clone().into_alloc());
+    self.any(always).not()
+  }
+
+  /// How many visible rows there are.
+  pub fn count(self) -> Count<S, A>
+  where
+    M: ToMany,
+  {
+    Count {
+      at: self.at(),
+      alloc: self.into_alloc(),
+      of: PhantomData,
+    }
+  }
+}
+
+impl<S, T, M> Link<S, T, M> {
   /// On to a member of the row there. It is null where no visible row is.
   ///
   /// It panics, and so a constant does not compile, where a path gets more than eight steps.
@@ -1103,48 +1245,5 @@ impl<S, T, M> Link<S, T, M> {
     M: ToOne,
   {
     Path::over(self.at().then(to.at()))
-  }
-
-  /// A visible row meets the condition.
-  pub fn any(self, p: Filter<T>) -> Filter<S>
-  where
-    M: ToMany,
-  {
-    self.through(p.raw, Quant::Any)
-  }
-
-  /// Every visible row meets it. It holds where there is none.
-  pub fn all(self, p: Filter<T>) -> Filter<S>
-  where
-    M: ToMany,
-  {
-    self.through(p.raw, Quant::All)
-  }
-
-  /// No visible row meets it.
-  pub fn none(self, p: Filter<T>) -> Filter<S>
-  where
-    M: ToMany,
-  {
-    self.any(p).not()
-  }
-
-  /// There is no visible row.
-  pub fn is_empty(self) -> Filter<S>
-  where
-    M: ToMany,
-  {
-    self.any(Filter::always()).not()
-  }
-
-  /// How many visible rows there are.
-  pub const fn count(self) -> Count<S>
-  where
-    M: ToMany,
-  {
-    Count {
-      at: self.at(),
-      of: PhantomData,
-    }
   }
 }
