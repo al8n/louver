@@ -1,8 +1,8 @@
 //! What each operator says, read off a filter by an evaluator that stands here alone, and held
 //! against the same said in plain Rust.
 use super::*;
-use crate::{fixture::entities::*, path::*, *};
-use std::{boxed::Box, collections::BTreeSet, format, string::String, thread, vec};
+use crate::{fixture::entities::*, meta::MadeGuard, path::*, *};
+use std::{boxed::Box, collections::BTreeSet, format, rc::Rc, string::String, thread, vec};
 
 /// What a filter says of a row: `None` where a null stands in the place of a value.
 fn says<E: Members>(f: &Filter<E>, row: &E) -> Option<bool> {
@@ -284,7 +284,9 @@ fn numbers<N: NullState>(path: Path<Issue, i64, N>, get: impl Fn(&Issue) -> Opti
 #[test]
 fn a_guard_lets_the_rows_of_its_own_tenant_pass() {
   let guard = Meta::of::<Issue>().guard_fn().unwrap();
-  let raw = guard(&Viewer { tenant: 7 }).unwrap();
+  let Some(MadeGuard::Heap(raw)) = guard(&Viewer { tenant: 7 }, &Global) else {
+    panic!()
+  };
   let passes = |tenant| {
     let row = Issue {
       tenant,
@@ -293,6 +295,23 @@ fn a_guard_lets_the_rows_of_its_own_tenant_pass() {
     says(&Filter::from(raw.clone()), &row)
   };
   assert_eq!((passes(7), passes(8)), (Some(true), Some(false)));
+}
+
+/// It is no other guard than the one on the heap, and none for another context.
+#[test]
+fn a_guard_is_made_in_the_memory_that_is_lent() {
+  let (by, lent) = (Viewer { tenant: 7 }, Rc::new(Global));
+  let make = Meta::of::<Sprint>().guard_fn().unwrap();
+  let Some(MadeGuard::Memory(raw)) = make(&by, &lent) else {
+    panic!()
+  };
+  let there = raw.0.as_ref().unwrap().alloc();
+  assert!(core::ptr::addr_eq(there, &lent));
+  for guard in [raw.copy_in(&Global).into(), Sprint::guard(&by)] {
+    let passes = |tenant| says(&guard, &Sprint { id: 1, tenant });
+    assert_eq!((passes(7), passes(8)), (Some(true), Some(false)));
+  }
+  assert!(make(&7i64, &lent).is_none());
 }
 
 #[test]
@@ -833,6 +852,7 @@ fn a_copy_in_another_memory_is_the_same_filter() {
   fn there_and_back<E>(f: &Filter<E>) -> Filter<E> {
     f.copy_in(&Global).copy_in(Global)
   }
+
   fn same<E>(f: Filter<E>) {
     let copy = there_and_back(&f);
     let (one, other) = (made(&f), made(&copy));

@@ -14,7 +14,10 @@ use crate::{
 use core::{cmp::Ordering, fmt, marker::PhantomData};
 use louver_model::NullPlace;
 use packvec::Utf8BytesMut;
-use std::{alloc::Global, vec::Vec};
+use std::{
+  alloc::{Allocator, Global},
+  vec::Vec,
+};
 use vitrina::View;
 
 #[cfg(test)]
@@ -163,19 +166,19 @@ impl fmt::Debug for Take<'_> {
 /// and never a shorter one.
 #[derive(Clone, View)]
 #[view(view = none)]
-pub struct KeyList {
+pub struct KeyList<A: Allocator = Global> {
   /// The members. A composite stands here by its own.
-  members: Vec<Steps>,
+  members: Vec<Steps, A>,
   #[view(get(
     rename = is_empty,
     type = bool,
     fn = Vec::is_empty,
     doc = "Whether nothing is asked for.",
   ))]
-  values: Vec<Operand>,
+  values: Vec<Operand<A>, A>,
 }
 
-impl KeyList {
+impl<A: Allocator> KeyList<A> {
   /// How many values there are. One that is named twice counts twice.
   pub fn len(&self) -> usize {
     self.values.len() / self.parts()
@@ -192,7 +195,7 @@ impl KeyList {
   }
 }
 
-impl fmt::Debug for KeyList {
+impl<A: Allocator> fmt::Debug for KeyList<A> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     f.debug_struct("KeyList")
       .field("members", &self.members)
@@ -201,10 +204,14 @@ impl fmt::Debug for KeyList {
   }
 }
 
-impl KeyList {
+impl<A: Allocator + Clone> KeyList<A> {
   /// No value yet, for these members of that type; a whole composite is asked for by its own.
-  fn new(of: &'static Meta, members: impl IntoIterator<Item = Steps>) -> Result<Self, Rejection> {
-    let mut out = Vec::new();
+  fn new(
+    of: &'static Meta,
+    members: impl IntoIterator<Item = Steps>,
+    alloc: A,
+  ) -> Result<Self, Rejection> {
+    let mut out = Vec::new_in(alloc.clone());
     for at in members {
       let Some(inside) = member(of, at).and_then(|m| m.inside()) else {
         out.give(at)?;
@@ -224,15 +231,15 @@ impl KeyList {
     }
     Ok(Self {
       members: out,
-      values: Vec::new(),
+      values: Vec::new_in(alloc),
     })
   }
 
-  /// The same once more. `clone` ends the process where there is no room.
-  fn copy(&self) -> Result<Self, OutOfMemory> {
-    Ok(Self {
-      members: copied(&self.members, |at| Ok(*at), &Global)?,
-      values: copied(&self.values, |v| v.copy_in(&Global), &Global)?,
+  /// The same in another memory.
+  fn copy_in<B: Allocator + Clone>(&self, alloc: &B) -> Result<KeyList<B>, OutOfMemory> {
+    Ok(KeyList {
+      members: copied(&self.members, |at| Ok(*at), alloc)?,
+      values: copied(&self.values, |v| v.copy_in(alloc), alloc)?,
     })
   }
 
@@ -240,7 +247,7 @@ impl KeyList {
   /// of one that was not made.
   fn add(
     &mut self,
-    f: impl FnOnce(&mut Vec<Operand>) -> Result<bool, Rejection>,
+    f: impl FnOnce(&mut Vec<Operand<A>, A>) -> Result<bool, Rejection>,
   ) -> Result<(), Rejection> {
     let from = self.values.len();
     let whole = f(&mut self.values);
@@ -252,7 +259,7 @@ impl KeyList {
 
   /// Keeps the first of each value that stands here more than once, and counts what is left. `at`
   /// is working space.
-  fn once(&mut self, at: &mut Vec<u32>) -> Result<(), Rejection> {
+  fn once(&mut self, at: &mut Vec<u32, A>) -> Result<(), Rejection> {
     let (parts, len) = (self.parts(), self.len());
     let value = |n: u32| &self.values[n as usize * parts..][..parts];
     at.clear();
@@ -274,11 +281,11 @@ impl KeyList {
 /// Adds what stands at a member of that type, or each member of a whole composite there, in the
 /// order in which `KeyList::new` names them. `false`: a part is null, or is not what its type says,
 /// and so meets nothing.
-fn spread(
+fn spread<A: Allocator + Clone>(
   of: &'static Meta,
   at: Steps,
   value: Cell<'_>,
-  out: &mut Vec<Operand>,
+  out: &mut Vec<Operand<A>, A>,
 ) -> Result<bool, Rejection> {
   let (mut whole, mut refused, mut room) = (true, None, Ok(()));
   let mut put = |below: Steps, m: &'static MemberMeta| match (value.at(below), m.inside()) {
@@ -291,7 +298,7 @@ fn spread(
           None,
         )))
       }
-      room = room.and_then(|()| out.give(Operand::keep(v, &Global)?));
+      room = room.and_then(|()| out.give(Operand::keep(v, out.allocator())?));
       false
     }
     _ => {
@@ -318,65 +325,69 @@ fn spread(
 /// What is asked of an entity: the rows that meet a condition, or that are named by their keys;
 /// their order; one page of them; and what else is read beside each.
 ///
-/// A request that cannot be asked holds the reason for whoever checks it, and nothing else: a limit
-/// that it passes, a value without a stored form, or that no memory was left. No method ends the
-/// process, nor does `clone`, and none returns a `Result`.
+/// It lies in the memory of `A`. A request that cannot be asked holds the reason for whoever checks
+/// it, and nothing else: a limit that it passes, a value without a stored form, or that no memory
+/// was left. No method ends the process, nor does `clone`, and none returns a `Result`.
 #[derive(View)]
 #[view(view = none, skip(get))]
-pub struct Request<E> {
+pub struct Request<E, A: Allocator = Global> {
   /// What is asked, or why it cannot be.
   #[view(into(vis = pub(crate), attrs(cfg(test))))]
-  asked: Result<Asked<E>, Rejection>,
+  asked: Result<Asked<E, A>, Rejection>,
 }
 
 /// A request against which nothing stands so far. All that was asked is in it.
 #[derive(View)]
 #[view(view = none, skip(get))]
-pub(crate) struct Asked<E> {
-  filter: Made,
+pub(crate) struct Asked<E, A: Allocator = Global> {
+  filter: Made<A>,
   /// The rows that are named, if any are.
   #[view(into(vis = pub(crate), attrs(cfg(test))))]
-  keys: Option<KeyList>,
-  order: Vec<SortKey<E>>,
+  keys: Option<KeyList<A>>,
+  order: Vec<SortKey<E>, A>,
   /// This page, and its tokens beside it.
   take: Take<'static>,
-  after: Option<Utf8BytesMut>,
-  before: Option<Utf8BytesMut>,
-  with: Vec<Wanted<E>>,
+  after: Option<Utf8BytesMut<A>>,
+  before: Option<Utf8BytesMut<A>>,
+  with: Vec<Wanted<E>, A>,
 }
 
-impl<E> Asked<E> {
-  fn copy(&self) -> Result<Self, OutOfMemory> {
-    let token = |t: &Option<Utf8BytesMut>| t.as_deref().map(kept).transpose();
-    Ok(Self {
-      filter: self.filter.copy_in(&Global)?,
-      keys: self.keys.as_ref().map(KeyList::copy).transpose()?,
-      order: copied(&self.order, |key| Ok(*key), &Global)?,
+impl<E, A: Allocator + Clone> Asked<E, A> {
+  /// The memory in which it was begun. A condition that was joined to it may lie in another.
+  fn alloc(&self) -> A {
+    self.order.allocator().clone()
+  }
+
+  fn copy_in<B: Allocator + Clone>(&self, alloc: &B) -> Result<Asked<E, B>, OutOfMemory> {
+    let token = |t: &Option<Utf8BytesMut<A>>| t.as_deref().map(|t| kept(t, alloc)).transpose();
+    Ok(Asked {
+      filter: self.filter.copy_in(alloc)?,
+      keys: self.keys.as_ref().map(|k| k.copy_in(alloc)).transpose()?,
+      order: copied(&self.order, |key| Ok(*key), alloc)?,
       take: self.take,
       after: token(&self.after)?,
       before: token(&self.before)?,
-      with: copied(&self.with, |member| Ok(*member), &Global)?,
+      with: copied(&self.with, |member| Ok(*member), alloc)?,
     })
   }
 }
 
 /// A token's own copy.
-fn kept(token: &str) -> Result<Utf8BytesMut, OutOfMemory> {
-  Utf8BytesMut::try_copy_from_str(token).map_err(|_| OutOfMemory)
+fn kept<A: Allocator + Clone>(token: &str, alloc: &A) -> Result<Utf8BytesMut<A>, OutOfMemory> {
+  Utf8BytesMut::try_copy_from_str_in(token, alloc.clone()).map_err(|_| OutOfMemory)
 }
 
 /// Where there is no room for the copy, the copy says so.
-impl<E> Clone for Request<E> {
+impl<E, A: Allocator + Clone> Clone for Request<E, A> {
   fn clone(&self) -> Self {
-    let asked = match &self.asked {
-      Ok(asked) => asked.copy().map_err(Rejection::from),
-      Err(why) => Err(*why),
-    };
-    Self { asked }
+    match &self.asked {
+      Ok(asked) => self.copy_in(asked.alloc()),
+      Err(why) => Self { asked: Err(*why) },
+    }
   }
 }
 
-impl<E> fmt::Debug for Request<E> {
+impl<E, A: Allocator> fmt::Debug for Request<E, A> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     let asked = match &self.asked {
       Ok(asked) => asked,
@@ -397,17 +408,17 @@ impl<E> fmt::Debug for Request<E> {
   }
 }
 
-impl<E> From<Filter<E>> for Request<E> {
-  fn from(filter: Filter<E>) -> Self {
+impl<E, A: Allocator + Clone> From<Filter<E, A>> for Request<E, A> {
+  fn from(filter: Filter<E, A>) -> Self {
     let made = filter.into_raw().into_made();
     let asked = made.map(|filter| Asked {
-      filter,
       keys: None,
-      order: Vec::new(),
+      order: Vec::new_in(filter.alloc()),
       take: Take::default(),
       after: None,
       before: None,
-      with: Vec::new(),
+      with: Vec::new_in(filter.alloc()),
+      filter,
     });
     Self {
       asked: asked.map_err(Rejection::from),
@@ -418,7 +429,23 @@ impl<E> From<Filter<E>> for Request<E> {
 impl<E> Request<E> {
   /// Every row that may be seen, a page of them.
   pub fn list() -> Self {
-    Filter::always().into()
+    Self::list_in(Global)
+  }
+}
+
+impl<E, A: Allocator + Clone> Request<E, A> {
+  /// Every row that may be seen, asked for in that memory.
+  pub fn list_in(alloc: A) -> Self {
+    Filter::always_in(alloc).into()
+  }
+
+  /// The same request in another memory.
+  pub fn copy_in<B: Allocator + Clone>(&self, alloc: B) -> Request<E, B> {
+    let asked = match &self.asked {
+      Ok(asked) => asked.copy_in(&alloc).map_err(Rejection::from),
+      Err(why) => Err(*why),
+    };
+    Request { asked }
   }
 
   /// With one thing more, which `put` puts in. `more` was held against its own limits before any
@@ -429,7 +456,7 @@ impl<E> Request<E> {
   fn and<T>(
     self,
     more: Result<T, Over>,
-    put: impl FnOnce(Asked<E>, T) -> Result<Asked<E>, Over>,
+    put: impl FnOnce(Asked<E, A>, T) -> Result<Asked<E, A>, Over>,
   ) -> Self {
     let asked = match (self.asked, more) {
       (Ok(asked), Ok(more)) => put(asked, more).map_err(Rejection::from),
@@ -439,9 +466,10 @@ impl<E> Request<E> {
     Self { asked }
   }
 
-  /// Only the rows that meet this condition too.
+  /// Only the rows that meet this condition too. One that is kept for many requests, in an arena of
+  /// its own, is given as `kept.copy_in(&arena)`: each `clone` would take room in its own arena.
   #[must_use]
-  pub fn filter(self, more: Filter<E>) -> Self {
+  pub fn filter(self, more: Filter<E, A>) -> Self {
     self.and(more.into_raw().into_made(), |asked, more| {
       let filter = asked.filter.and(more)?;
       Ok(Asked { filter, ..asked })
@@ -454,14 +482,15 @@ impl<E> Request<E> {
     let mut tokens = [page.after, page.before].into_iter().flatten();
     let fits = tokens.try_for_each(|t| cap(t.len(), Limit::Token));
     self.and(fits, |asked, ()| {
+      let alloc = asked.alloc();
       Ok(Asked {
         take: Take {
           last: page.last,
           size: page.size,
           ..Take::default()
         },
-        after: page.after.map(kept).transpose()?,
-        before: page.before.map(kept).transpose()?,
+        after: page.after.map(|t| kept(t, &alloc)).transpose()?,
+        before: page.before.map(|t| kept(t, &alloc)).transpose()?,
         ..asked
       })
     })
@@ -499,7 +528,7 @@ const MOST_KEYS: usize = Limit::SortKeys.cap() as usize;
 impl<E: Entity> Request<E> {
   /// The row with that key.
   pub fn by_id(key: &E::Key) -> Self {
-    Self::by_ids([key])
+    Self::by_id_in(key, Global)
   }
 
   /// The rows with those keys.
@@ -507,11 +536,35 @@ impl<E: Entity> Request<E> {
   where
     E::Key: 'a,
   {
+    Self::by_ids_in(keys, Global)
+  }
+
+  /// The rows to which a relation leads from these: each once, and none for a key with a null in
+  /// it.
+  pub fn targets<'a, S: Members, M>(
+    relation: Link<S, E, M>,
+    rows: impl IntoIterator<Item = &'a (impl Row<Entity = S> + 'a)>,
+  ) -> Self {
+    Self::targets_in(relation, rows, Global)
+  }
+}
+
+impl<E: Entity, A: Allocator + Clone> Request<E, A> {
+  /// The row with that key, asked for in that memory.
+  pub fn by_id_in(key: &E::Key, alloc: A) -> Self {
+    Self::by_ids_in([key], alloc)
+  }
+
+  /// The rows with those keys, asked for in that memory.
+  pub fn by_ids_in<'a>(keys: impl IntoIterator<Item = &'a E::Key>, alloc: A) -> Self
+  where
+    E::Key: 'a,
+  {
     let (of, keys) = (Meta::of::<E>(), keys.into_iter());
-    let list = || {
+    let list = |alloc| {
       let least = keys.size_hint().0;
       cap(least, Limit::Items)?;
-      let mut list = KeyList::new(of, of.key().iter().copied())?;
+      let mut list = KeyList::new(of, of.key().iter().copied(), alloc)?;
       list.values.room(least * list.parts())?;
       for (key, n) in keys.zip(1..) {
         cap(n, Limit::Items)?;
@@ -527,20 +580,21 @@ impl<E: Entity> Request<E> {
       }
       Ok(list)
     };
-    Self::named(list())
+    Self::named(list(alloc.clone()), alloc)
   }
 
-  /// The rows to which a relation leads from these: each once, and none for a key with a null in
-  /// it.
-  pub fn targets<'a, S: Members, M>(
+  /// The rows to which a relation leads from these, asked for in that memory: each once, and none
+  /// for a key with a null in it. The rows lie where they lie.
+  pub fn targets_in<'a, S: Members, M>(
     relation: Link<S, E, M>,
     rows: impl IntoIterator<Item = &'a (impl Row<Entity = S> + 'a)>,
+    alloc: A,
   ) -> Self {
-    let list = || {
+    let list = |alloc: A| {
       let (of, from) = (Meta::of::<E>(), Meta::of::<S>());
       let (here, there) = Reach::new(from, relation.at())?.sides();
-      let mut list = KeyList::new(of, there.members())?;
-      let (mut at, mut most, mut done) = (Vec::new(), 64, Ok(()));
+      let mut list = KeyList::new(of, there.members(), alloc.clone())?;
+      let (mut at, mut most, mut done) = (Vec::new_in(alloc), 64, Ok(()));
       for row in rows {
         let mut one = |cell: Cell<'_>| {
           // a row may go on after it was told to stop
@@ -573,14 +627,14 @@ impl<E: Entity> Request<E> {
       list.once(&mut at)?;
       Ok(list)
     };
-    Self::named(list())
+    Self::named(list(alloc.clone()), alloc)
   }
 
-  fn named(keys: Result<KeyList, Rejection>) -> Self {
+  fn named(keys: Result<KeyList<A>, Rejection>, alloc: A) -> Self {
     let asked = keys.and_then(|keys| {
       Ok(Asked {
         keys: Some(keys),
-        ..Self::list().asked?
+        ..Self::list_in(alloc).asked?
       })
     });
     Self { asked }

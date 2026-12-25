@@ -81,8 +81,10 @@ pub use {
   field::FieldPath,
   filter::{AsciiCi, Count, Filter, Ranged},
   link::{Link, Many, One, Pair, PairOp, RawLink, RawPair, ToMany, ToOne, pair},
-  memory::OutOfMemory,
-  meta::{Composite, Entity, Guarded, KeyPaths, MemberMeta, Members, Meta, MetaFn, Parts, Whole},
+  memory::{Memory, OutOfMemory},
+  meta::{
+    Composite, Entity, GuardIn, Guarded, KeyPaths, MemberMeta, Members, Meta, MetaFn, Parts, Whole,
+  },
   number::{BadNumber, Fit, NumberBuf},
   op::{Op, Quant},
   policy::{CursorUse, FieldRef, InsideUse, Policy, TestUse, Use, Verdict},
