@@ -1,6 +1,6 @@
 use super::*;
 use crate::{Lift, Request, Scalar, SortKey, Wanted, fixture::entities::*};
-use std::{format, string::String, vec};
+use std::{format, string::String, vec, vec::Vec};
 
 /// A service checks in one task and reads in another, whatever its entity is made of.
 #[test]
@@ -16,7 +16,7 @@ fn a_request_and_its_plan_go_to_another_thread() {
 
 #[test]
 fn a_query_keeps_a_copy_of_its_context() {
-  let first = Context::new(Viewer { tenant: 7 });
+  let first = Context::new(Viewer { tenant: 7 }).unwrap();
   let copy = first.clone();
   drop(first);
   assert_eq!(copy.get().downcast_ref(), Some(&Viewer { tenant: 7 }));
@@ -26,11 +26,15 @@ fn a_query_keeps_a_copy_of_its_context() {
 }
 
 fn number(n: i64) -> Operand {
-  ValueRef::from(i64::lower(&n)).into()
+  Operand::keep(i64::lower(&n).into()).unwrap()
 }
 
 fn int(v: ValueRef<'_>) -> i64 {
   i64::lift(v).unwrap()
+}
+
+fn keys<E>(r: Request<E>) -> Option<KeyList> {
+  r.into_asked().ok().unwrap().into_keys()
 }
 
 /// So many tests, to tell one tree from another.
@@ -47,6 +51,7 @@ fn tree(n: i64) -> Tree {
   };
   Tree {
     nodes: (0..n as u32).map(test).collect(),
+    members: vec![],
     operands: (0..n).map(number).collect(),
   }
 }
@@ -111,16 +116,16 @@ fn a_plan_gives_each_part_and_the_guards_first() {
   ];
   assert_eq!(said(&plan), short);
   let reached = Reached {
-    route: vec![0],
+    route: Route::new(&[0]).unwrap(),
     at: Project::NAME.at(),
     nullable: true,
   };
-  plan.keys = Request::<Issue>::by_ids(&[(1, 2), (3, 4)]).into_keys();
+  plan.keys = keys(Request::<Issue>::by_ids(&[(1, 2), (3, 4)]));
   plan.seek = Some(Seek {
     from: Position { values: vec![] },
     tests: tree(4),
   });
-  plan.with = vec![reached.clone(); 5];
+  plan.with = vec![reached; 5];
   plan.order.keys = vec![
     OrderKey {
       member: reached,
@@ -210,14 +215,18 @@ fn a_test_finds_its_own_operands() {
     (from.map(i64::from), below.map(i64::from))
   );
   assert_eq!(ends(none, from), (Bound::Unbounded, Bound::Included(4)));
-  let keys = Keys {
+  let tree = Tree {
     members: vec![at; 2],
+    ..tree.clone()
+  };
+  let keys = Keys {
+    members: 0..2,
     negated: true,
     operands: 2..6,
   };
   let sets = tree.keys(&keys).map(|key| key.map(int).collect::<Vec<_>>());
   assert_eq!(sets.collect::<Vec<_>>(), [[2, 3], [4, 5]]);
-  assert_eq!((keys.members().len(), keys.is_negated()), (2, true));
+  assert_eq!((tree.members(&keys).len(), keys.is_negated()), (2, true));
 }
 
 #[test]
@@ -264,7 +273,7 @@ fn nothing_that_keeps_a_value_prints_it() {
   let values: Vec<_> = position.values().map(|v| v.map(int)).collect();
   assert_eq!(values, [Some(777), None]);
   assert_eq!(format!("{position:?}"), "Position(2 values)");
-  let keys = Request::<User>::by_id(&777).into_keys().unwrap();
+  let keys = keys(Request::<User>::by_id(&777)).unwrap();
   assert_eq!(
     format!("{keys:?}"),
     "KeyList { members: [[Member(0)]], len: 1 }"

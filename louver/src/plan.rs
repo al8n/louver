@@ -2,8 +2,8 @@
 //!
 //! It names no entity's type, so whoever reads it is compiled once. Its layout is not settled yet.
 use crate::{
-  MemberMeta, Meta, Op, Quant, Rejection, Steps, Take, ValueRef, operand::Operand,
-  rejection::NoGuardRejection,
+  MemberMeta, Meta, Op, OutOfMemory, Quant, Rejection, Steps, Take, ValueRef, memory::Room,
+  operand::Operand, path::MAX_ROUTE, rejection::NoGuardRejection,
 };
 pub use crate::{op::Subject, reach::Reach, request::KeyList};
 use core::{
@@ -12,7 +12,11 @@ use core::{
   ops::{Bound, Range},
 };
 use louver_model::NullPlace;
-use std::{boxed::Box, vec::Vec};
+use std::{
+  alloc::{Layout, handle_alloc_error},
+  boxed::Box,
+  vec::Vec,
+};
 use vitrina::View;
 
 #[cfg(test)]
@@ -90,8 +94,8 @@ pub struct Test {
 #[derive(Clone, Debug, View)]
 #[view(view = none)]
 pub struct Keys {
-  /// The members.
-  members: Vec<Steps>,
+  #[view(skip(get))]
+  members: Range<u32>,
   /// Whether it holds for the rows whose key is not in the set.
   #[view(get(rename = is_negated, const))]
   negated: bool,
@@ -136,6 +140,9 @@ pub struct Related {
 pub struct Tree {
   /// The nodes. None: it holds for every row.
   nodes: Vec<Node>,
+  // the members of its tests that compare several as one value
+  #[view(skip(get))]
+  members: Vec<Steps>,
   #[view(skip(get))]
   operands: Vec<Operand>,
 }
@@ -159,6 +166,11 @@ impl Tree {
   ) -> impl ExactSizeIterator<Item = impl ExactSizeIterator<Item = ValueRef<'_>>> {
     let keys = self.some(&of.operands).chunks_exact(of.members.len());
     keys.map(|key| key.iter().map(Operand::get))
+  }
+
+  /// The members of such a test.
+  pub fn members(&self, of: &Keys) -> &[Steps] {
+    &self.members[of.members.start as usize..of.members.end as usize]
   }
 
   fn some(&self, of: &Range<u32>) -> &[Operand] {
@@ -201,8 +213,13 @@ pub struct Context(Box<dyn Kept>);
 
 impl Context {
   /// Keeps it.
-  pub fn new<T: Clone + Send + Sync + 'static>(v: T) -> Self {
-    Self(Box::new(v))
+  pub fn new<T: Clone + Send + Sync + 'static>(v: T) -> Result<Self, OutOfMemory> {
+    // a list of one gives its block to a box: `Box::new` ends the process where no memory is left
+    let mut one = Vec::new();
+    one.room(1)?;
+    one.push(v);
+    let one: Box<[T; 1]> = one.into_boxed_slice().try_into().map_err(|_| OutOfMemory)?;
+    Ok(Self(one))
   }
 
   /// The value, for the function of an entity that makes its guard.
@@ -211,25 +228,29 @@ impl Context {
   }
 }
 
+/// Where there is no room for the copy, the process ends: it has no other way to say so.
 impl Clone for Context {
   fn clone(&self) -> Self {
-    Self(self.0.again())
+    match self.0.again() {
+      Ok(v) => v,
+      Err(OutOfMemory) => handle_alloc_error(Layout::for_value(&*self.0)),
+    }
   }
 }
 
 trait Kept: Send + Sync {
   fn get(&self) -> &dyn Any;
 
-  fn again(&self) -> Box<dyn Kept>;
+  fn again(&self) -> Result<Context, OutOfMemory>;
 }
 
-impl<T: Clone + Send + Sync + 'static> Kept for T {
+impl<T: Clone + Send + Sync + 'static> Kept for [T; 1] {
   fn get(&self) -> &dyn Any {
-    self
+    &self[0]
   }
 
-  fn again(&self) -> Box<dyn Kept> {
-    Box::new(self.clone())
+  fn again(&self) -> Result<Context, OutOfMemory> {
+    Context::new(self[0].clone())
   }
 }
 
@@ -282,10 +303,11 @@ impl Guards {
 
 /// A member of the row, or of a row that references lead to. The guard of a row on the way is not
 /// here: [`Guards::of`] has it.
-#[derive(Clone, Debug, PartialEq, View)]
+#[derive(Clone, Copy, Debug, PartialEq, View)]
 pub struct Reached {
   /// The references that lead there, one after the other, by their places in [`Plan::links`].
-  route: Vec<u16>,
+  #[view(get(type = &[u16], fn = Route::as_slice))]
+  route: Route,
   /// The member, from the last row on the way.
   #[view(get(const))]
   at: Steps,
@@ -294,8 +316,31 @@ pub struct Reached {
   nullable: bool,
 }
 
+/// At most as many references as a path has steps before a member.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Route {
+  len: u8,
+  at: [u16; MAX_ROUTE],
+}
+
+impl Route {
+  #[cfg(test)]
+  pub(crate) fn new(of: &[u16]) -> Option<Self> {
+    let mut at = [0; MAX_ROUTE];
+    at.get_mut(..of.len())?.copy_from_slice(of);
+    Some(Self {
+      len: of.len() as u8,
+      at,
+    })
+  }
+
+  fn as_slice(&self) -> &[u16] {
+    &self.at[..usize::from(self.len)]
+  }
+}
+
 /// A key of a resolved order.
-#[derive(Clone, Debug, View)]
+#[derive(Clone, Copy, Debug, View)]
 #[view(get(const))]
 pub struct OrderKey {
   /// The member.
