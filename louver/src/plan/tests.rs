@@ -1,6 +1,6 @@
 use super::*;
 use crate::{Lift, Request, Scalar, SortKey, Wanted, fixture::entities::*};
-use std::{alloc::Global, format, string::String, vec, vec::Vec};
+use std::{format, string::String, sync::Arc, vec, vec::Vec};
 
 /// A service checks in one task and reads in another, whatever its entity is made of.
 #[test]
@@ -12,6 +12,14 @@ fn a_request_and_its_plan_go_to_another_thread() {
   of::<Wanted<Raw>>();
   of::<Plan>();
   of::<Rejection>();
+}
+
+/// So does one in a memory that threads may share.
+#[test]
+fn a_request_in_shared_memory_and_its_plan_go_there_too() {
+  fn of<T: Clone + Send + Sync + 'static>() {}
+  of::<Request<*const u8, Arc<Global>>>();
+  of::<Plan<Arc<Global>>>();
 }
 
 #[test]
