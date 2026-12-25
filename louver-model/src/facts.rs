@@ -5,7 +5,7 @@ use vitrina::View;
 mod tests;
 
 /// What a field holds, over the parameters of its input. A parameter is never null in a field, wherever it stands.
-#[vitrina::variants(suffix = Of, view(new(const, vis = pub(crate)), get(const)))]
+#[vitrina::variants(suffix = Of, view(view = copy, new(const, vis = pub(crate)), get(const)))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, View)]
 #[view(view = copy)]
 #[non_exhaustive]

@@ -8,7 +8,7 @@ mod tests;
 
 /// A value of an enum.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, View)]
-#[view(get(const))]
+#[view(view = copy, get(const))]
 pub struct EnumValue {
   /// Its name.
   name: &'static str,
@@ -54,6 +54,10 @@ pub struct EnumMeta {
 
 impl EnumMeta {
   /// Stored by name. No value is called [`NO_NAME`].
+  ///
+  /// The names differ, and without a catch-all they differ in more than ASCII case. Nothing here
+  /// looks: that costs the square of their count in every compilation. Of two alike the first is
+  /// read, and the second never.
   pub const fn by_name(name: &'static str, values: &'static [EnumValue]) -> Self {
     let mut i = 0;
     while i < values.len() {
@@ -73,7 +77,8 @@ impl EnumMeta {
     }
   }
 
-  /// Stored by number: each value has one.
+  /// Stored by number: each value has one, and no two the same; the names differ as well. Nothing
+  /// here looks for a twin: of two alike the first is read, and the second never.
   pub const fn by_number(name: &'static str, values: &'static [EnumValue]) -> Self {
     let mut i = 0;
     while i < values.len() {

@@ -7,6 +7,7 @@ mod tests;
 
 /// An instant: nanoseconds since 1970, without a zone and without leap seconds.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, View)]
+#[view(view = copy)]
 pub struct Nanos(
   /// The nanoseconds.
   #[view(get(const, rename = get))]
@@ -143,7 +144,7 @@ impl From<Nanos> for ValueRef<'_> {
 }
 
 /// Why a value is none of a type's. It says what was wanted, and never the value.
-#[vitrina::variants(prefix = Bad, view(new(const), get(const)))]
+#[vitrina::variants(prefix = Bad, view(view = copy, new(const), get(const)))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, View)]
 #[view(view = copy)]
 #[non_exhaustive]
@@ -188,7 +189,7 @@ impl core::error::Error for BadValue {}
 /// A value that has no form in its column: one that an enum, stored by name, holds as a number it
 /// does not know. The message names the number, and `Debug` does not.
 #[derive(Clone, Copy, PartialEq, Eq, View)]
-#[view(get(const))]
+#[view(view = copy, get(const))]
 pub struct Unstorable {
   /// The enum's name.
   of: &'static str,

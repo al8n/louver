@@ -79,7 +79,7 @@ impl<const E: bool, const O: bool, const T: bool, const B: bool> HasRegex
 
 /// The same flags, when the program runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, View)]
-#[view(get(const))]
+#[view(view = copy, get(const))]
 pub struct OpSet {
   /// Whether it has equality.
   eq: bool,

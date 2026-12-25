@@ -12,6 +12,8 @@ mod tests;
 /// complement.
 ///
 /// `Sync`, since whoever borrows a number may be held across an `.await`.
+///
+/// Its answers do not change while a number borrows it: each is asked more than once.
 pub trait Limbs: Sync {
   /// Whether it is below zero.
   fn negative(&self) -> bool;
@@ -39,6 +41,7 @@ impl Limbs for u128 {
 
 /// `coefficient / 10^scale`, borrowed. Two are compared by value: 1.0 is 1.00.
 #[derive(Clone, Copy, View)]
+#[view(view = copy)]
 pub struct Number<'a> {
   #[view(skip(get))]
   repr: Repr<'a>,
