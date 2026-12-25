@@ -29,6 +29,8 @@ pub enum Limit {
   NumberBytes,
   /// The bytes of all operands.
   Bytes,
+  /// The bytes of the keys that a request names its rows by.
+  KeyBytes,
   /// The bytes of a regular expression.
   Pattern,
   /// The steps of a path.
@@ -44,7 +46,7 @@ pub enum Limit {
 }
 
 /// Each limit's name, what stands for a client, and what nobody passes.
-const TABLE: [(Limit, &str, u32, u32); 15] = [
+const TABLE: [(Limit, &str, u32, u32); 16] = [
   (Limit::Nodes, "nodes in a filter", 128, 10_000),
   (Limit::Depth, "groups inside each other", 8, 32),
   (
@@ -59,6 +61,7 @@ const TABLE: [(Limit, &str, u32, u32); 15] = [
   (Limit::OperandBytes, "bytes in an operand", 1 << 10, 1 << 20),
   (Limit::NumberBytes, "bytes in a number", 1 << 10, 8 << 10),
   (Limit::Bytes, "bytes in all operands", 16 << 10, 16 << 20),
+  (Limit::KeyBytes, "bytes in the keys", 16 << 10, 16 << 20),
   (Limit::Pattern, "bytes in a pattern", 256, 4 << 10),
   (
     Limit::Steps,

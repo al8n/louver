@@ -176,6 +176,9 @@ pub struct KeyList<A: Allocator = Global> {
     doc = "Whether nothing is asked for.",
   ))]
   values: Vec<Operand<A>, A>,
+  /// How many bytes the values have.
+  #[view(skip(get))]
+  bytes: usize,
 }
 
 impl<A: Allocator> KeyList<A> {
@@ -232,6 +235,7 @@ impl<A: Allocator + Clone> KeyList<A> {
     Ok(Self {
       members: out,
       values: Vec::new_in(alloc),
+      bytes: 0,
     })
   }
 
@@ -240,25 +244,43 @@ impl<A: Allocator + Clone> KeyList<A> {
     Ok(KeyList {
       members: copied(&self.members, |at| Ok(*at), alloc)?,
       values: copied(&self.values, |v| v.copy_in(alloc), alloc)?,
+      bytes: self.bytes,
     })
   }
 
   /// Adds one value, which `f` spreads out; none where that says that it meets nothing, and no part
   /// of one that was not made.
-  fn add(
-    &mut self,
-    f: impl FnOnce(&mut Vec<Operand<A>, A>) -> Result<bool, Rejection>,
-  ) -> Result<(), Rejection> {
-    let from = self.values.len();
-    let whole = f(&mut self.values);
+  fn add(&mut self, f: impl FnOnce(&mut Self) -> Result<bool, Rejection>) -> Result<(), Rejection> {
+    let (len, bytes) = (self.values.len(), self.bytes);
+    let whole = f(self);
     if !matches!(whole, Ok(true)) {
-      self.values.truncate(from)
+      self.values.truncate(len);
+      self.bytes = bytes
     }
     whole.map(drop)
   }
 
-  /// Keeps the first of each value that stands here more than once, and counts what is left. `at`
-  /// is working space.
+  /// Counts a part, if it may stand here. It is asked before the memory for it.
+  fn count(&mut self, v: ValueRef<'_>, sum: Sum) -> Result<(), Over> {
+    let len = Operand::len_of(v);
+    if let ValueRef::Number(_) = v {
+      cap(len, Limit::NumberBytes)?
+    }
+    cap(len, Limit::OperandBytes)?;
+    self.bytes += len;
+    match sum {
+      Sum::Now => cap(self.bytes, Limit::KeyBytes),
+      Sum::Once => Ok(()),
+    }
+  }
+
+  fn keep(&mut self, v: ValueRef<'_>) -> Result<(), OutOfMemory> {
+    let v = Operand::keep(v, self.values.allocator())?;
+    self.values.give(v)
+  }
+
+  /// Keeps the first of each value that stands here more than once, and holds what is left to its
+  /// limits. `at` is working space.
   fn once(&mut self, at: &mut Vec<u32, A>) -> Result<(), Rejection> {
     let (parts, len) = (self.parts(), self.len());
     let value = |n: u32| &self.values[n as usize * parts..][..parts];
@@ -274,31 +296,51 @@ impl<A: Allocator + Clone> KeyList<A> {
       }
     }
     self.values.truncate(at.len() * parts);
-    Ok(cap(at.len(), Limit::Items)?)
+    let bytes = self.values.iter().map(|v| Operand::len_of(v.get()));
+    self.bytes = bytes.sum();
+    cap(at.len(), Limit::Items)?;
+    Ok(cap(self.bytes, Limit::KeyBytes)?)
   }
+}
+
+/// When the bytes of a list of keys are held to their limit.
+#[derive(Clone, Copy)]
+enum Sum {
+  /// With each part, before there is memory for it.
+  Now,
+  /// Once each key stands there once: many rows may name one.
+  Once,
 }
 
 /// Adds what stands at a member of that type, or each member of a whole composite there, in the
 /// order in which `KeyList::new` names them. `false`: a part is null, or is not what its type says,
-/// and so meets nothing.
+/// and so meets nothing, and nothing is said of the parts after it.
 fn spread<A: Allocator + Clone>(
   of: &'static Meta,
   at: Steps,
   value: Cell<'_>,
-  out: &mut Vec<Operand<A>, A>,
+  out: &mut KeyList<A>,
+  sum: Sum,
 ) -> Result<bool, Rejection> {
-  let (mut whole, mut refused, mut room) = (true, None, Ok(()));
+  let (mut whole, mut done) = (true, Ok(()));
   let mut put = |below: Steps, m: &'static MemberMeta| match (value.at(below), m.inside()) {
+    _ if !whole => false,
     (Cell::Row(_), Some(_)) => true,
     (Cell::Value(v), None) if m.kind() == Some(v.kind()) => {
-      if let Some(name) = m.lacks_form(v) {
-        refused = Some(Rejection::Unstorable(UnstorableRejection::new(
+      let fits = match m.lacks_form(v) {
+        Some(name) => Err(Rejection::Unstorable(UnstorableRejection::new(
           FieldPath::new(of, at.join(below).unwrap_or(at)),
           name,
           None,
-        )))
-      }
-      room = room.and_then(|()| out.give(Operand::keep(v, out.allocator())?));
+        ))),
+        None => out.count(v, sum).map_err(Rejection::from),
+      };
+      done = match (done, fits) {
+        (Ok(()), Ok(())) => out.keep(v).map_err(Rejection::from),
+        // of two reasons the one that is not the memory's is said
+        (Ok(()) | Err(Rejection::OutOfMemory), Err(why)) => Err(why),
+        (done, _) => done,
+      };
       false
     }
     _ => {
@@ -315,11 +357,7 @@ fn spread<A: Allocator + Clone>(
   {
     return Err(Rejection::over(Limit::Steps));
   }
-  if let Some(why) = refused {
-    return Err(why);
-  }
-  room?;
-  Ok(whole)
+  done.map(|()| whole)
 }
 
 /// What is asked of an entity: the rows that meet a condition, or that are named by their keys;
@@ -567,11 +605,11 @@ impl<E: Entity, A: Allocator + Clone> Request<E, A> {
   where
     E::Key: 'a,
   {
-    Self::keyed(keys, alloc, |key, of, values| {
+    Self::keyed(keys, alloc, |key, of, list| {
       let (mut parts, mut said) = (of.key().iter(), Ok(true));
       E::KeyPaths::each(key, &mut |part| {
         if let (Some(at), Ok(true)) = (parts.next(), said) {
-          said = spread(of, *at, part, values)
+          said = spread(of, *at, part, list, Sum::Now)
         }
       });
       said
@@ -583,9 +621,9 @@ impl<E: Entity, A: Allocator + Clone> Request<E, A> {
     rows: impl IntoIterator<Item = &'a (impl Row<Of = E> + 'a)>,
     alloc: A,
   ) -> Self {
-    Self::keyed(rows, alloc, |row, of, values| {
+    Self::keyed(rows, alloc, |row, of, list| {
       for at in of.key() {
-        if !spread(of, *at, Cell::Row(row).at(*at), values)? {
+        if !spread(of, *at, Cell::Row(row).at(*at), list, Sum::Now)? {
           let null = NullRejection::new(FieldPath::new(of, *at), Some(Ask::In));
           return Err(Rejection::Null(null));
         }
@@ -599,7 +637,7 @@ impl<E: Entity, A: Allocator + Clone> Request<E, A> {
   fn keyed<T>(
     keys: impl IntoIterator<Item = T>,
     alloc: A,
-    parts: impl Fn(T, &'static Meta, &mut Vec<Operand<A>, A>) -> Result<bool, Rejection>,
+    parts: impl Fn(T, &'static Meta, &mut KeyList<A>) -> Result<bool, Rejection>,
   ) -> Self {
     let (of, keys) = (Meta::of::<E>(), keys.into_iter());
     let list = |alloc| {
@@ -609,7 +647,7 @@ impl<E: Entity, A: Allocator + Clone> Request<E, A> {
       list.values.room(least * list.parts())?;
       for (key, n) in keys.zip(1..) {
         cap(n, Limit::Items)?;
-        list.add(|values| parts(key, of, values))?
+        list.add(|list| parts(key, of, list))?
       }
       Ok(list)
     };
@@ -627,23 +665,27 @@ impl<E: Entity, A: Allocator + Clone> Request<E, A> {
       let (of, from) = (Meta::of::<E>(), Meta::of::<S>());
       let (here, there) = Reach::new(from, relation.at())?.sides();
       let mut list = KeyList::new(of, there.members(), alloc.clone())?;
-      let (mut at, mut most, mut done) = (Vec::new_in(alloc), 64, Ok(()));
+      let (mut at, mut done) = (Vec::new_in(alloc), Ok(()));
+      let (mut most, mut wide) = (64, 64 << 10);
       for row in rows {
         let mut one = |cell: Cell<'_>| {
           // a row may go on after it was told to stop
           if done.is_err() {
             return true;
           }
-          done = list.add(|values| {
-            let mut ways = here.members().zip(here.below());
-            ways.try_fold(true, |whole, (at, below)| {
-              spread(from, at, cell.at(below), values).map(|all| whole & all)
-            })
+          done = list.add(|list| {
+            for (at, below) in here.members().zip(here.below()) {
+              if !spread(from, at, cell.at(below), list, Sum::Once)? {
+                return Ok(false);
+              }
+            }
+            Ok(true)
           });
-          // many rows may name one: the list has at most twice the different keys, and a few
-          if done.is_ok() && list.len() > most {
+          // many rows may name one: the list has at most twice the different keys, and a few, and
+          // twice their bytes
+          if done.is_ok() && (list.len() > most || list.bytes > wide) {
             done = list.once(&mut at);
-            most = most.max(2 * list.len())
+            (most, wide) = (most.max(2 * list.len()), wide.max(2 * list.bytes))
           }
           done.is_err()
         };
