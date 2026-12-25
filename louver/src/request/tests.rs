@@ -254,6 +254,58 @@ fn rows_are_asked_for_by_the_members_of_their_keys() {
   assert!(none.get(0).is_none());
 }
 
+/// A row that knows its key alone, and not always all of it.
+struct Named<'a>(&'a i64, Option<&'a i64>);
+
+impl Row for Named<'_> {
+  type Entity = Issue;
+
+  fn cell(&self, member: u16) -> Cell<'_> {
+    let part = match member {
+      0 => Some(self.0),
+      1 => self.1,
+      _ => None,
+    };
+    part.map_or(Cell::Null, |part| Cell::Value(i64::lower(part).into()))
+  }
+
+  fn each(&self, _: u16, _: &mut dyn FnMut(Cell<'_>) -> bool) -> Option<bool> {
+    None
+  }
+}
+
+#[test]
+fn rows_are_asked_for_by_the_keys_of_other_rows() {
+  let rows = Dice(11).of::<Issue>(6);
+  let ids: Vec<_> = rows.iter().map(|row| (row.project_id, row.no)).collect();
+  let said = held(&Request::<Issue>::by_ids(&ids));
+  assert_eq!(held(&Request::by_rows(&rows)), said);
+  let known = ids
+    .iter()
+    .map(|(project_id, no)| Named(project_id, Some(no)));
+  assert_eq!(held(&Request::by_rows(&known.collect::<Vec<_>>())), said);
+  assert_eq!(named(Request::by_rows(&rows[..0])).len(), 0);
+  // a key that is not whole is refused, and never left out
+  let refused = |of, at| {
+    let null = NullRejection::new(FieldPath::new(of, at), Some(Ask::In));
+    format!("{:?}", Rejection::Null(null))
+  };
+  let half = [Named(&1, Some(&2)), Named(&3, None)];
+  let no = refused(Meta::of::<Issue>(), Issue::NO.at());
+  assert_eq!(held(&Request::by_rows(&half)), no);
+  let loose = |n| Strange {
+    no: 5,
+    of: Loose { n: Shaky(n) },
+    ..Strange::default()
+  };
+  let whole = Request::<Strange>::by_ids(&[(5, Loose { n: Shaky(1) }, 5)]);
+  assert_eq!(held(&Request::by_rows(&[loose(1)])), held(&whole));
+  let of = refused(Meta::of::<Strange>(), Strange::OF.at());
+  for n in [-1, -2, -3] {
+    assert_eq!(held(&Request::by_rows(&[loose(1), loose(n)])), of)
+  }
+}
+
 /// All that a request holds, a key and a token by their values. Of its condition it is the shape.
 fn held<E, A: Allocator + Clone>(r: &Request<E, A>) -> String {
   let r = match &r.asked {

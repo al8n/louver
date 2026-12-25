@@ -1,7 +1,7 @@
 //! What is asked of an entity: which rows, in which order, and how many.
 use crate::{
-  Cell, Entity, FieldPath, Filter, KeyPaths, Limit, Link, MemberMeta, Members, Meta, OutOfMemory,
-  Path, Rejection, Row, Scalar, Steps, ValueRef,
+  Ask, Cell, Entity, FieldPath, Filter, KeyPaths, Limit, Link, MemberMeta, Members, Meta,
+  OutOfMemory, Path, Rejection, Row, Scalar, Steps, ValueRef,
   filter::{Made, Over, cap},
   memory::{Room, copied},
   meta::leaves,
@@ -9,7 +9,7 @@ use crate::{
   ops::HasOrd,
   path::{Far, marked},
   reach::{Reach, member},
-  rejection::UnstorableRejection,
+  rejection::{NullRejection, UnstorableRejection},
 };
 use core::{cmp::Ordering, fmt, marker::PhantomData};
 use louver_model::NullPlace;
@@ -539,6 +539,13 @@ impl<E: Entity> Request<E> {
     Self::by_ids_in(keys, Global)
   }
 
+  /// The rows with the keys of these: to read them again, or by a key that is only borrowed. Any
+  /// row of the entity will do if it gives the members of its key; a null in one of them is
+  /// refused.
+  pub fn by_rows<'a>(rows: impl IntoIterator<Item = &'a (impl Row<Entity = E> + 'a)>) -> Self {
+    Self::by_rows_in(rows, Global)
+  }
+
   /// The rows to which a relation leads from these: each once, and none for a key with a null in
   /// it.
   pub fn targets<'a, S: Members, M>(
@@ -560,6 +567,40 @@ impl<E: Entity, A: Allocator + Clone> Request<E, A> {
   where
     E::Key: 'a,
   {
+    Self::keyed(keys, alloc, |key, of, values| {
+      let (mut parts, mut said) = (of.key().iter(), Ok(true));
+      E::KeyPaths::each(key, &mut |part| {
+        if let (Some(at), Ok(true)) = (parts.next(), said) {
+          said = spread(of, *at, part, values)
+        }
+      });
+      said
+    })
+  }
+
+  /// [`by_rows`](Request::by_rows), asked for in that memory.
+  pub fn by_rows_in<'a>(
+    rows: impl IntoIterator<Item = &'a (impl Row<Entity = E> + 'a)>,
+    alloc: A,
+  ) -> Self {
+    Self::keyed(rows, alloc, |row, of, values| {
+      for at in of.key() {
+        if !spread(of, *at, Cell::Row(row).at(*at), values)? {
+          let null = NullRejection::new(FieldPath::new(of, *at), Some(Ask::In));
+          return Err(Rejection::Null(null));
+        }
+      }
+      Ok(true)
+    })
+  }
+
+  /// The rows with these keys, of which `parts` adds one: whether it did, or why the request cannot
+  /// be asked.
+  fn keyed<T>(
+    keys: impl IntoIterator<Item = T>,
+    alloc: A,
+    parts: impl Fn(T, &'static Meta, &mut Vec<Operand<A>, A>) -> Result<bool, Rejection>,
+  ) -> Self {
     let (of, keys) = (Meta::of::<E>(), keys.into_iter());
     let list = |alloc| {
       let least = keys.size_hint().0;
@@ -568,15 +609,7 @@ impl<E: Entity, A: Allocator + Clone> Request<E, A> {
       list.values.room(least * list.parts())?;
       for (key, n) in keys.zip(1..) {
         cap(n, Limit::Items)?;
-        list.add(|values| {
-          let (mut parts, mut said) = (of.key().iter(), Ok(true));
-          E::KeyPaths::each(key, &mut |part| {
-            if let (Some(at), Ok(true)) = (parts.next(), said) {
-              said = spread(of, *at, part, values)
-            }
-          });
-          said
-        })?
+        list.add(|values| parts(key, of, values))?
       }
       Ok(list)
     };
