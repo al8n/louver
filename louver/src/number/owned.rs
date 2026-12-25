@@ -93,6 +93,11 @@ impl NumberBuf {
     Ok(big.keep(part.len() as u32))
   }
 
+  /// The bytes of its shortest form.
+  pub(crate) fn len(&self) -> usize {
+    self.be.bytes().len()
+  }
+
   /// The number, borrowed.
   pub fn as_number(&self) -> Number<'_> {
     Number::from_be(self.be.bytes(), true, false).over(self.scale)

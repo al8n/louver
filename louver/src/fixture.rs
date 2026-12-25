@@ -3,6 +3,9 @@ use crate::{enums::*, *};
 use core::cmp::Ordering;
 use std::{string::String, vec, vec::Vec};
 
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub(crate) mod entities;
+
 /// What needs a heap in the crate, beside what does not: every tier runs the rest.
 macro_rules! heap { ($($t:tt)*) => { #[cfg(any(feature = "std", feature = "alloc"))] { $($t)* } } }
 
