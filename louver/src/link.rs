@@ -4,12 +4,13 @@ use crate::{
   guard::ReachedFrom,
   meta::{Composite, Entity, KeyPaths, Members, Meta, MetaFn, Whole},
   ops::HasEq,
-  path::{Hop, Of, Path, Steps, Stored, marked},
+  path::{Heap, Hop, Of, Path, Steps, Stored, marked},
   sealed::Sealed,
   shape::{Compared, List, Shape},
 };
 use core::{fmt, marker::PhantomData};
 use louver_model::{MAX_PAIRS, MAX_STEPS, PolicyWord};
+use std::alloc::Allocator;
 use vitrina::View;
 
 #[cfg(test)]
@@ -306,13 +307,14 @@ impl Meta {
   }
 }
 
-/// A relation from `S` to rows of `T`. `M` says to how many: to [`One`] or to [`Many`].
+/// A relation from `S` to rows of `T`. `M` says to how many: to [`One`] or to [`Many`]. `A` is the
+/// memory of the filters that its operators make, as a path's is.
 ///
 /// Whatever makes one panics, and so a constant does not compile, where its pairs do not name what
 /// they have to, or where a way gets more than eight steps.
 #[derive(View)]
 #[view(view = none)]
-pub struct Link<S, T, M> {
+pub struct Link<S, T, M, A = Heap> {
   /// The steps to its rows.
   #[view(get(by = copy, const, vis = pub(crate)))]
   at: Steps,
@@ -320,16 +322,35 @@ pub struct Link<S, T, M> {
   #[view(get(by = copy, const))]
   raw: RawLink,
   #[view(skip(get))]
+  alloc: A,
+  #[view(skip(get))]
   of: Of<(S, T, M)>,
 }
 
-marked!(Link < S, T, M > at);
+marked!(Link < S, T, M; A > at);
+
+impl<S, T, M, A> Link<S, T, M, A> {
+  /// The same relation, whose operators make their filters in that memory, as [`Path::within`].
+  pub fn within<B: Allocator + Clone>(self, alloc: B) -> Link<S, T, M, B> {
+    Link {
+      at: self.at,
+      raw: self.raw,
+      alloc,
+      of: PhantomData,
+    }
+  }
+
+  pub(crate) fn into_alloc(self) -> A {
+    self.alloc
+  }
+}
 
 impl<S, T, M> Link<S, T, M> {
   const fn over(raw: RawLink) -> Self {
     Self {
       at: Steps::one(Hop::Relation(raw.number)),
       raw,
+      alloc: Heap,
       of: PhantomData,
     }
   }
@@ -469,6 +490,7 @@ const fn lift<R: Members, C, T, M, N>(
   Link {
     at: before.then(link.at),
     raw: raw.short(),
+    alloc: Heap,
     of: PhantomData,
   }
 }

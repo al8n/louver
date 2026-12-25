@@ -6,6 +6,8 @@ use louver_model::MAX_STEPS;
 #[cfg(not(any(feature = "std", feature = "alloc")))]
 pub(crate) use no_heap::Heap;
 #[cfg(any(feature = "std", feature = "alloc"))]
+use std::alloc::Allocator;
+#[cfg(any(feature = "std", feature = "alloc"))]
 pub(crate) use std::alloc::Global as Heap;
 use vitrina::View;
 
@@ -17,6 +19,7 @@ mod no_heap {
 }
 
 /// `Clone`, `Copy` and `Debug` for a type whose parameters are marks: they ask nothing of them.
+/// What stands after a semicolon is held, in `alloc`.
 macro_rules! marked {
   ($n:ident<$($p:ident),+> $f:tt) => {
     impl<$($p),+> Clone for $n<$($p),+> {
@@ -26,6 +29,22 @@ macro_rules! marked {
     }
 
     impl<$($p),+> Copy for $n<$($p),+> {}
+    marked!(@debug $n<$($p),+> $f);
+  };
+  ($n:ident<$($p:ident),+; $a:ident> $f:tt) => {
+    impl<$($p),+, $a: Clone> Clone for $n<$($p),+, $a> {
+      fn clone(&self) -> Self {
+        Self {
+          alloc: self.alloc.clone(),
+          ..*self
+        }
+      }
+    }
+
+    impl<$($p),+, $a: Copy> Copy for $n<$($p),+, $a> {}
+    marked!(@debug $n<$($p),+, $a> $f);
+  };
+  (@debug $n:ident<$($p:ident),+> $f:tt) => {
     impl<$($p),+> core::fmt::Debug for $n<$($p),+> {
       fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_tuple(stringify!($n)).field(&self.$f).finish()
@@ -231,10 +250,11 @@ impl CanBeNull for Far {}
 pub(crate) type Of<T> = PhantomData<fn() -> T>;
 
 /// The path from `R` to a member. `K` is what is there: a codec, a [`Whole`](crate::Whole)
-/// composite or a [`List`](crate::List); `N` says whether it can be null.
+/// composite or a [`List`](crate::List); `N` says whether it can be null. `A` is the memory of the
+/// filters that its operators make: the heap, unless [`within`](Self::within) names another.
 #[derive(View)]
 #[view(view = none)]
-pub struct Path<R, K, N = Never> {
+pub struct Path<R, K, N = Never, A = Heap> {
   #[view(
     get(
       by = copy,
@@ -247,15 +267,18 @@ pub struct Path<R, K, N = Never> {
   )]
   at: Steps,
   #[view(skip(get))]
+  alloc: A,
+  #[view(skip(get))]
   of: Of<(R, K, N)>,
 }
 
-marked!(Path < R, K, N > at);
+marked!(Path < R, K, N; A > at);
 
 impl<R, K, N> Path<R, K, N> {
   pub(crate) const fn over(at: Steps) -> Self {
     Self {
       at,
+      alloc: Heap,
       of: PhantomData,
     }
   }
@@ -267,5 +290,27 @@ impl<R, K, N> Path<R, K, N> {
     N: Stored,
   {
     Self::over(Steps::one(Hop::Member(number)))
+  }
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl<R, K, N, A> Path<R, K, N, A> {
+  pub(crate) const fn over_in(at: Steps, alloc: A) -> Self {
+    Self {
+      at,
+      alloc,
+      of: PhantomData,
+    }
+  }
+
+  /// The same path, whose operators make their filters in that memory. It stands last, before the
+  /// operator: `Issue::PROJECT.then(Project::NAME).within(&arena).eq(name)`. One that takes a
+  /// filter makes its own in the memory of that one.
+  pub fn within<B: Allocator + Clone>(self, alloc: B) -> Path<R, K, N, B> {
+    Path::over_in(self.at, alloc)
+  }
+
+  pub(crate) fn into_alloc(self) -> A {
+    self.alloc
   }
 }

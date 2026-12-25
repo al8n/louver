@@ -1,6 +1,6 @@
 use super::*;
 use crate::{FieldPath, fixture::entities::*};
-use std::{format, string::String, vec::Vec};
+use std::{alloc::Global, format, string::String, vec::Vec};
 
 /// A relation in one line: `<-` is read against the reference, and `!` is what a policy is told.
 fn line(link: &RawLink) -> String {
@@ -135,4 +135,14 @@ fn a_composites_relation_is_seen_from_its_holder() {
     line(&batch),
     "Issue.labels! -> many Label: Issue.batch.label_ids=Label.id"
   );
+}
+
+#[test]
+fn a_way_is_the_same_in_another_memory() {
+  let ways = (
+    Issue::PROJECT.then(Project::NAME),
+    Issue::FILED.to(Place::KEEPER),
+  );
+  let there = (ways.0.within(&Global), ways.1.within(&Global));
+  assert_eq!(format!("{there:?}"), format!("{ways:?}"));
 }
