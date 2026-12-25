@@ -40,6 +40,11 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install "$FLOOR" --profile minimal --component clippy
       - run: cargo "+$FLOOR" clippy --workspace --all-targets --all-features
+      # louver's own code, without its tests, calls nothing that asks the heap by itself.
+      - run: cargo "+$FLOOR" clippy -p louver --no-deps --lib --all-features
+        if: ${{ !cancelled() }}
+        env:
+          CLIPPY_CONF_DIR: ci/heap
 
   test:
     if: github.event_name == 'push' || github.event.pull_request.head.repo.fork

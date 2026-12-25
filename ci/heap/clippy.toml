@@ -1,0 +1,49 @@
+# What asks the heap by itself, or ends the program where no memory is left. louver makes what it
+# keeps in the memory that it was given, and answers where that has no room.
+#
+# A conversion by `From` and the `clone` of a vector are not heard here. The tests whose heap grants
+# nothing hear them.
+
+disallowed-macros = ["alloc::format", "alloc::vec"]
+
+disallowed-types = [
+  "alloc::collections::BTreeMap",
+  "alloc::collections::BTreeSet",
+  "alloc::collections::BinaryHeap",
+  "alloc::collections::LinkedList",
+  "alloc::collections::VecDeque",
+  "alloc::rc::Rc",
+  "alloc::sync::Arc",
+  "std::collections::HashMap",
+  "std::collections::HashSet",
+]
+
+disallowed-methods = [
+  "alloc::borrow::ToOwned::to_owned",
+  "alloc::boxed::Box::new",
+  "alloc::boxed::Box::new_in",
+  "alloc::boxed::Box::pin",
+  "alloc::string::String::from_utf8_lossy",
+  "alloc::string::ToString::to_string",
+  "alloc::vec::Vec::with_capacity",
+  "alloc::vec::Vec::with_capacity_in",
+  "core::iter::FromIterator::from_iter",
+  "core::iter::Iterator::collect",
+  "slice::concat",
+  "slice::join",
+  "slice::repeat",
+  "slice::sort",
+  "slice::sort_by",
+  "slice::sort_by_cached_key",
+  "slice::sort_by_key",
+  "slice::to_ascii_lowercase",
+  "slice::to_ascii_uppercase",
+  "slice::to_vec",
+  "str::repeat",
+  "str::replace",
+  "str::replacen",
+  "str::to_ascii_lowercase",
+  "str::to_ascii_uppercase",
+  "str::to_lowercase",
+  "str::to_uppercase",
+]
