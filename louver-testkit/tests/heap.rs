@@ -213,7 +213,7 @@ fn cell<K: Scalar>(v: &K::Value) -> Cell<'_> {
 }
 
 impl Row for Shift {
-  type Entity = Self;
+  type Of = Self;
 
   fn cell(&self, member: u16) -> Cell<'_> {
     match (member, &self.end) {
@@ -230,7 +230,7 @@ impl Row for Shift {
 }
 
 impl Row for Span {
-  type Entity = Self;
+  type Of = Self;
 
   fn cell(&self, _: u16) -> Cell<'_> {
     Cell::Null
@@ -242,7 +242,7 @@ impl Row for Span {
 }
 
 impl Row for Project {
-  type Entity = Self;
+  type Of = Self;
 
   fn cell(&self, member: u16) -> Cell<'_> {
     match member {
@@ -257,7 +257,7 @@ impl Row for Project {
 }
 
 impl Row for Seat {
-  type Entity = Self;
+  type Of = Self;
 
   fn cell(&self, member: u16) -> Cell<'_> {
     match member {
@@ -274,7 +274,7 @@ impl Row for Seat {
 }
 
 impl Row for Sprint {
-  type Entity = Self;
+  type Of = Self;
 
   fn cell(&self, member: u16) -> Cell<'_> {
     match member {
@@ -290,7 +290,7 @@ impl Row for Sprint {
 }
 
 impl Row for Issue {
-  type Entity = Self;
+  type Of = Self;
 
   fn cell(&self, member: u16) -> Cell<'_> {
     match member {

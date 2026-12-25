@@ -115,7 +115,7 @@ impl<'t, K: Borrows<V>, V: ?Sized> Scalar for Borrowed<'t, K, V> {
 }
 
 /// A composite borrows any row of it.
-impl<C: Composite, V: Row<Entity = C>> Shape for Borrowed<'_, Whole<C>, V> {
+impl<C: Composite, V: Row<Of = C>> Shape for Borrowed<'_, Whole<C>, V> {
   type Core = Self;
   type About = C;
   type Null = <Whole<C> as Shape>::Null;
@@ -124,7 +124,7 @@ impl<C: Composite, V: Row<Entity = C>> Shape for Borrowed<'_, Whole<C>, V> {
   const FACTS: Facts = <Whole<C> as Shape>::FACTS;
 }
 
-impl<'t, C: Composite, V: Row<Entity = C>> Compared for Borrowed<'t, Whole<C>, V> {
+impl<'t, C: Composite, V: Row<Of = C>> Compared for Borrowed<'t, Whole<C>, V> {
   type Operand = &'t V;
   type Ops = C::Ops;
 

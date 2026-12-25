@@ -5,8 +5,8 @@
 //! case_a_text_of_the_heap: E0277, "`String` cannot be made in the memory of `&Metered`"
 //! case_a_catch_all_of_the_heap: E0277, "a catch-all of `String` cannot be made in the memory of `&Metered`"
 //! case_a_codec_for_the_heap: E0277, "`Grade` cannot be made in the memory of `&Metered`"
-//! case_rows_of_another_entity: E0271, "`<Issue as Row>::Entity == Project`"
-//! case_metadata_on_rows_of_another_entity: E0271, "`<Issue as Row>::Entity == Issue`"
+//! case_rows_of_another_entity: E0271, "`<Issue as Row>::Of == Project`"
+//! case_metadata_on_rows_of_another_entity: E0271, "`<Issue as Row>::Of == Issue`"
 #![allow(unexpected_cfgs)]
 
 use louver::{enums::*, guard::Ready, kind, ops, path::Maybe, *};
@@ -228,7 +228,7 @@ impl Issue {
 }
 
 impl<A: Allocator> Row for Project<A> {
-  type Entity = Project;
+  type Of = Project;
 
   fn cell(&self, member: u16) -> Cell<'_> {
     match member {
@@ -245,9 +245,9 @@ impl<A: Allocator> Row for Project<A> {
 
 impl Row for Issue {
   #[cfg(not(case_metadata_on_rows_of_another_entity))]
-  type Entity = Self;
+  type Of = Self;
   #[cfg(case_metadata_on_rows_of_another_entity)]
-  type Entity = Project;
+  type Of = Project;
 
   fn cell(&self, member: u16) -> Cell<'_> {
     match (member, &self.project_id) {

@@ -584,7 +584,7 @@ const fn rows<T: Entity>(guard: Option<GuardFn>) -> Standing {
 }
 
 /// A type with members: an entity or a composite.
-pub trait Members: Row<Entity = Self> + Sized + 'static {
+pub trait Members: Row<Of = Self> + Sized + 'static {
   /// Its one guard word: [`Ready`] or [`NeedsGuard`] of an entity, [`Anywhere`] or [`Inside`] of a
   /// composite.
   type Guarding: Stands<Self>;

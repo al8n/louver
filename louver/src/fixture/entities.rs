@@ -192,7 +192,7 @@ macro_rules! members {
     }
 
     impl Row for $T {
-      type Entity = Self;
+      type Of = Self;
 
       fn cell(&self, member: u16) -> Cell<'_> {
         match member {
@@ -448,7 +448,7 @@ impl<T> Around<T> {
 }
 
 impl<T: 'static> Row for Around<T> {
-  type Entity = Self;
+  type Of = Self;
 
   fn cell(&self, _: u16) -> Cell<'_> {
     Cell::Null

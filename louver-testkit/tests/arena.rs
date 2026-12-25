@@ -7,9 +7,9 @@
 //! case_a_text_for_an_enum: E0308, "expected `&Kind<_>`, found `&str`"
 //! case_a_text_for_one_that_folds: E0277, "this operand cannot be borrowed for `Email`"
 //! case_a_value_of_another_newtype: E0277, "this operand cannot be borrowed for `Email`"
-//! case_a_row_of_another_composite: E0271, "`<Span as Row>::Entity == Place`"
+//! case_a_row_of_another_composite: E0271, "`<Span as Row>::Of == Place`"
 //! case_ends_of_another_type: E0277, "this operand cannot be borrowed for `Utf8Vec`"
-//! case_rows_of_another_entity: E0271, "`<Project as Row>::Entity == Issue`"
+//! case_rows_of_another_entity: E0271, "`<Project as Row>::Of == Issue`"
 #![allow(dead_code, unexpected_cfgs)]
 
 use louver::{enums::*, guard::*, ops, path::*, plan::Context, *};
@@ -215,7 +215,7 @@ fn text(v: &str) -> Cell<'_> {
 macro_rules! rows {
   ($([$($of:tt)*] $row:ty as $entity:ty, $me:ident: $($n:literal => $cell:expr),+;)*) => { $(
     impl<$($of)*> Row for $row {
-      type Entity = $entity;
+      type Of = $entity;
 
       fn cell(&self, member: u16) -> Cell<'_> {
         let $me = self;
@@ -245,7 +245,7 @@ rows! {
 }
 
 impl<A: Allocator> Row for Issue<A> {
-  type Entity = Issue;
+  type Of = Issue;
 
   fn cell(&self, member: u16) -> Cell<'_> {
     match member {

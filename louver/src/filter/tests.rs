@@ -559,7 +559,7 @@ impl Borrows<i64> for i64 {
 struct Lent<'a>(&'a Place);
 
 impl Row for Lent<'_> {
-  type Entity = Place;
+  type Of = Place;
 
   fn cell(&self, member: u16) -> Cell<'_> {
     Row::cell(self.0, member)

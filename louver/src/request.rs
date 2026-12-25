@@ -542,7 +542,7 @@ impl<E: Entity> Request<E> {
   /// The rows with the keys of these: to read them again, or by a key that is only borrowed. Any
   /// row of the entity will do if it gives the members of its key; a null in one of them is
   /// refused.
-  pub fn by_rows<'a>(rows: impl IntoIterator<Item = &'a (impl Row<Entity = E> + 'a)>) -> Self {
+  pub fn by_rows<'a>(rows: impl IntoIterator<Item = &'a (impl Row<Of = E> + 'a)>) -> Self {
     Self::by_rows_in(rows, Global)
   }
 
@@ -550,7 +550,7 @@ impl<E: Entity> Request<E> {
   /// it.
   pub fn targets<'a, S: Members, M>(
     relation: Link<S, E, M>,
-    rows: impl IntoIterator<Item = &'a (impl Row<Entity = S> + 'a)>,
+    rows: impl IntoIterator<Item = &'a (impl Row<Of = S> + 'a)>,
   ) -> Self {
     Self::targets_in(relation, rows, Global)
   }
@@ -580,7 +580,7 @@ impl<E: Entity, A: Allocator + Clone> Request<E, A> {
 
   /// [`by_rows`](Request::by_rows), asked for in that memory.
   pub fn by_rows_in<'a>(
-    rows: impl IntoIterator<Item = &'a (impl Row<Entity = E> + 'a)>,
+    rows: impl IntoIterator<Item = &'a (impl Row<Of = E> + 'a)>,
     alloc: A,
   ) -> Self {
     Self::keyed(rows, alloc, |row, of, values| {
@@ -620,7 +620,7 @@ impl<E: Entity, A: Allocator + Clone> Request<E, A> {
   /// for a key with a null in it. The rows lie where they lie.
   pub fn targets_in<'a, S: Members, M>(
     relation: Link<S, E, M>,
-    rows: impl IntoIterator<Item = &'a (impl Row<Entity = S> + 'a)>,
+    rows: impl IntoIterator<Item = &'a (impl Row<Of = S> + 'a)>,
     alloc: A,
   ) -> Self {
     let list = |alloc: A| {

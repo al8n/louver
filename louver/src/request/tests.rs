@@ -258,7 +258,7 @@ fn rows_are_asked_for_by_the_members_of_their_keys() {
 struct Named<'a>(&'a i64, Option<&'a i64>);
 
 impl Row for Named<'_> {
-  type Entity = Issue;
+  type Of = Issue;
 
   fn cell(&self, member: u16) -> Cell<'_> {
     let part = match member {
