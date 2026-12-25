@@ -306,13 +306,13 @@ impl Meta {
   }
 }
 
-/// A relation from `S` to rows of `T`: to [`One`] or to [`Many`].
+/// A relation from `S` to rows of `T`. `M` says to how many: to [`One`] or to [`Many`].
 ///
 /// Whatever makes one panics, and so a constant does not compile, where its pairs do not name what
 /// they have to, or where a way gets more than eight steps.
 #[derive(View)]
 #[view(view = none)]
-pub struct Link<S, T, A> {
+pub struct Link<S, T, M> {
   /// The steps to its rows.
   #[view(get(by = copy, const, vis = pub(crate)))]
   at: Steps,
@@ -320,12 +320,12 @@ pub struct Link<S, T, A> {
   #[view(get(by = copy, const))]
   raw: RawLink,
   #[view(skip(get))]
-  of: Of<(S, T, A)>,
+  of: Of<(S, T, M)>,
 }
 
-marked!(Link < S, T, A > at);
+marked!(Link < S, T, M > at);
 
-impl<S, T, A> Link<S, T, A> {
+impl<S, T, M> Link<S, T, M> {
   const fn over(raw: RawLink) -> Self {
     Self {
       at: Steps::one(Hop::Relation(raw.number)),
@@ -418,7 +418,7 @@ impl<S: Members, T: Entity> Link<S, T, Many> {
   }
 }
 
-impl<S: Entity, T: Entity, A> Link<S, T, A> {
+impl<S: Entity, T: Entity, M> Link<S, T, M> {
   const fn turned(self, number: u16, name: &'static str, one: bool) -> RawLink {
     assert!(!self.raw.back, "a way back is made from the reference");
     RawLink {
@@ -455,11 +455,11 @@ impl<S: Entity, T: Entity, A> Link<S, T, A> {
 }
 
 /// A composite's relation, seen from the row that has the composite `before` it.
-const fn lift<R: Members, C, T, A, B>(
+const fn lift<R: Members, C, T, M, N>(
   before: Steps,
-  link: Link<C, T, A>,
+  link: Link<C, T, M>,
   one: bool,
-) -> Link<R, T, B> {
+) -> Link<R, T, N> {
   let raw = RawLink {
     root: Meta::of::<R>,
     way: before.then(link.raw.way),
@@ -475,7 +475,7 @@ const fn lift<R: Members, C, T, A, B>(
 
 impl<R: Members, C: Composite, N> Path<R, Whole<C>, N> {
   /// The composite's relation, seen from here.
-  pub const fn to<T, A>(self, link: Link<C, T, A>) -> Link<R, T, A>
+  pub const fn to<T, M>(self, link: Link<C, T, M>) -> Link<R, T, M>
   where
     N: Stored,
     C::Guarding: ReachedFrom<R::Guarding>,

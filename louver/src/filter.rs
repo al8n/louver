@@ -1074,7 +1074,7 @@ impl<R> Count<R> {
   }
 }
 
-impl<S, T, A> Link<S, T, A> {
+impl<S, T, M> Link<S, T, M> {
   fn through(self, p: RawFilter, by: Quant) -> Filter<S> {
     p.through(self.at(), by).into()
   }
@@ -1082,7 +1082,7 @@ impl<S, T, A> Link<S, T, A> {
   /// There is a visible row, and it meets the condition. Under `not` there is one that fails it.
   pub fn is(self, p: Filter<T>) -> Filter<S>
   where
-    A: ToOne,
+    M: ToOne,
   {
     self.through(p.raw, Quant::Is)
   }
@@ -1090,7 +1090,7 @@ impl<S, T, A> Link<S, T, A> {
   /// There is a visible row.
   pub fn is_found(self) -> Filter<S>
   where
-    A: ToOne,
+    M: ToOne,
   {
     RawFilter::found(self.at()).into()
   }
@@ -1100,7 +1100,7 @@ impl<S, T, A> Link<S, T, A> {
   /// It panics, and so a constant does not compile, where a path gets more than eight steps.
   pub const fn then<K, N>(self, to: Path<T, K, N>) -> Path<S, K, Far>
   where
-    A: ToOne,
+    M: ToOne,
   {
     Path::over(self.at().then(to.at()))
   }
@@ -1108,7 +1108,7 @@ impl<S, T, A> Link<S, T, A> {
   /// A visible row meets the condition.
   pub fn any(self, p: Filter<T>) -> Filter<S>
   where
-    A: ToMany,
+    M: ToMany,
   {
     self.through(p.raw, Quant::Any)
   }
@@ -1116,7 +1116,7 @@ impl<S, T, A> Link<S, T, A> {
   /// Every visible row meets it. It holds where there is none.
   pub fn all(self, p: Filter<T>) -> Filter<S>
   where
-    A: ToMany,
+    M: ToMany,
   {
     self.through(p.raw, Quant::All)
   }
@@ -1124,7 +1124,7 @@ impl<S, T, A> Link<S, T, A> {
   /// No visible row meets it.
   pub fn none(self, p: Filter<T>) -> Filter<S>
   where
-    A: ToMany,
+    M: ToMany,
   {
     self.any(p).not()
   }
@@ -1132,7 +1132,7 @@ impl<S, T, A> Link<S, T, A> {
   /// There is no visible row.
   pub fn is_empty(self) -> Filter<S>
   where
-    A: ToMany,
+    M: ToMany,
   {
     self.any(Filter::always()).not()
   }
@@ -1140,7 +1140,7 @@ impl<S, T, A> Link<S, T, A> {
   /// How many visible rows there are.
   pub const fn count(self) -> Count<S>
   where
-    A: ToMany,
+    M: ToMany,
   {
     Count {
       at: self.at(),
