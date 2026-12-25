@@ -1,6 +1,7 @@
 //! What a type says of itself: its members and relations, its key, and whose guard its rows need.
 use crate::{
   Cell, EnumMeta, Filter, Holds, KindName, Length, OpSet, Row, Unstorable, ValueRef,
+  borrowed::Borrowed,
   enums::NO_NAME,
   filter::RawFilter,
   guard::{Anywhere, Inside, NeedsGuard, OfRows, OfWhole, ReachedFrom, Ready},
@@ -723,6 +724,7 @@ impl<C: Composite> Shape for Whole<C> {
   type About = C;
   type Null = Never;
   type Guarding = C::Guarding;
+  type Borrowed<'t, V: ?Sized + 't> = Borrowed<'t, Self, V>;
   const FACTS: Facts = Facts::whole(<C::Ops as OpsOnWhole>::SET, Meta::of::<C>);
 }
 

@@ -48,6 +48,8 @@ pub use value::{BadKind, BadValue, Nanos, Unstorable, ValueRef};
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod backend;
 #[cfg(any(feature = "std", feature = "alloc"))]
+mod borrowed;
+#[cfg(any(feature = "std", feature = "alloc"))]
 mod field;
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod filter;
@@ -77,6 +79,7 @@ mod request;
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
 pub use {
   backend::{Answer, Profile, Projection, Reason, Seal, SealError},
+  borrowed::{Borrowed, Borrows},
   codec::Blob,
   field::FieldPath,
   filter::{AsciiCi, Count, Filter, Ranged},

@@ -1,6 +1,4 @@
 //! What a path can lead to: a codec's value, a whole composite, or a collection of either.
-#[cfg(any(feature = "std", feature = "alloc"))]
-use crate::meta::MetaFn;
 use crate::{
   Cell, EnumMeta, Holds, KindName, Length, OpSet, Scalar, Unstorable,
   guard::Anywhere,
@@ -9,6 +7,8 @@ use crate::{
   path::{Maybe, Never, NullState, Path, Steps, Stored},
   sealed::Sealed,
 };
+#[cfg(any(feature = "std", feature = "alloc"))]
+use crate::{borrowed::Borrowed, meta::MetaFn};
 use core::marker::PhantomData;
 use vitrina::View;
 
@@ -139,6 +139,10 @@ pub trait Shape {
   /// The word of the composite in it.
   type Guarding;
 
+  /// The same shape, whose operands are only borrowed: [`Path::borrowed`] leads to it.
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  type Borrowed<'t, V: ?Sized + 't>;
+
   /// For the metadata.
   #[doc(hidden)]
   const FACTS: Facts;
@@ -149,6 +153,8 @@ impl<K: Scalar> Shape for K {
   type About = Item<K>;
   type Null = Never;
   type Guarding = Anywhere;
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  type Borrowed<'t, V: ?Sized + 't> = Borrowed<'t, K, V>;
   const FACTS: Facts = {
     let ops = <K::Ops as OpsOn<K::Kind>>::SET;
     Facts {
@@ -170,6 +176,8 @@ impl<S: Shape<Null = Never>> Shape for Nullable<S> {
   type About = S::About;
   type Null = Maybe;
   type Guarding = S::Guarding;
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  type Borrowed<'t, V: ?Sized + 't> = Nullable<S::Borrowed<'t, V>>;
   const FACTS: Facts = S::FACTS;
 }
 
@@ -178,6 +186,8 @@ impl<S: Shape, O: Keeping> Shape for List<S, O> {
   type About = S::About;
   type Null = Never;
   type Guarding = S::Guarding;
+  #[cfg(any(feature = "std", feature = "alloc"))]
+  type Borrowed<'t, V: ?Sized + 't> = List<S::Borrowed<'t, V>, O>;
   const FACTS: Facts = {
     assert!(
       matches!(S::FACTS.list, ListKind::No),
