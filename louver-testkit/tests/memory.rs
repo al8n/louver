@@ -157,7 +157,7 @@ fn a_number_is_whole_or_out_of_memory() {
     Ok(n) => said(Ok(n), long),
     Err(why) => format!("{why:?}"),
   });
-  let copied = whole_or_out_of_memory(|a| said(NumberBuf::keep_in(long, a).map_err(out), long));
+  let copied = whole_or_out_of_memory(|a| said(NumberBuf::copy_in(long, a).map_err(out), long));
   // a coefficient that grows, one that is cut, and one that needs no other scale
   let fitted = [(0, 40), (9, 0), (4, 4)].map(|(from, to)| {
     whole_or_out_of_memory(|a| {
@@ -172,7 +172,7 @@ fn a_number_is_whole_or_out_of_memory() {
   assert!(read > 0 && copied > 0 && fitted.iter().all(|n| *n > 0));
   // a number of thirty bytes lies in the handle
   let short = Number::int(i128::MIN);
-  let asked = whole_or_out_of_memory(|a| said(NumberBuf::keep_in(short, a).map_err(out), short));
+  let asked = whole_or_out_of_memory(|a| said(NumberBuf::copy_in(short, a).map_err(out), short));
   assert_eq!(asked, 0);
 }
 
