@@ -10,6 +10,8 @@ Typed queries over your own Rust structs: filter, order and page them, in memory
   every query that reads it.
 - **Pages that do not drift.** A page ends in a token that holds a position, not an offset.
 - **No driver, no runtime.** `louver-sql` makes text and parameters; a small adapter runs them.
+- **Memory of your own.** Filters and requests lie on the heap, or in an allocator that you bring. Where it runs out they
+  say so, and nothing ends the process.
 - **`no_std`.** With `std`, with `alloc`, or, for the types alone, without a heap.
 
 | Crate | Holds |

@@ -545,6 +545,22 @@ impl User {
     Link::join(4, "towns", &[pair(User::TOWN, User::NAME)]);
 }
 
+// Its guard asks nothing of the heap.
+members!(Sprint: NeedsGuard<Viewer> {
+  0 ID id: i64 => i64, Never;
+  1 TENANT tenant: i64 => i64, Never;
+} []);
+
+keyed!(Sprint, i64, (ID: i64));
+
+impl GuardIn for Sprint {
+  type By = Viewer;
+
+  fn guard_in<'m>(by: &Viewer, memory: Memory<'m>) -> Filter<Self, Memory<'m>> {
+    Sprint::TENANT.within(memory).eq(by.tenant)
+  }
+}
+
 // No guard, and closed: what does not say `open` is restricted.
 members!(Label: Ready {
   0 ID id: i64 => i64, Never, with_policy(PolicyWord::Open);

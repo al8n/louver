@@ -40,9 +40,11 @@ fn a_type_is_known_by_its_id_and_not_by_an_address() {
 
 #[test]
 fn a_guard_is_made_from_its_own_context_alone() {
-  let made = |of: &'static Meta, by: &dyn Any| of.guard_fn().map(|f| f(by));
+  let made = |of: &'static Meta, by: &dyn Any| of.guard_fn().map(|f| f(by, &std::alloc::Global));
   let by = Viewer { tenant: 7 };
-  let tenant = made(Meta::of::<Issue>(), &by).unwrap().unwrap();
+  let Some(Some(MadeGuard::Heap(tenant))) = made(Meta::of::<Issue>(), &by) else {
+    panic!()
+  };
   assert_eq!(
     format!("{tenant:?}"),
     "[In(Member([Member(2)]), [Number(..)])]"

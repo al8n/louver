@@ -5,6 +5,9 @@ use std::{alloc::Allocator, vec::Vec};
 #[cfg(test)]
 mod tests;
 
+/// Memory that is lent for a moment: a guard's filter is made in it.
+pub type Memory<'m> = &'m dyn Allocator;
+
 /// The memory that was asked had no room left.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OutOfMemory;

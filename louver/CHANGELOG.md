@@ -8,3 +8,4 @@
 - Values in the memory of a caller's allocator: `LiftIn` makes them there, and `OutOfMemory` says that no room was left.
 - Filters and requests ask before they grow: one that found no room says `OutOfMemory`, and is never a shorter one.
 - Filters in the memory of a caller's allocator: `within` on a path or a relation names it, and `copy_in` takes a filter into another.
+- Requests in the memory of a caller's allocator: `list_in`, `by_id_in`, `by_ids_in` and `targets_in` begin them there. A guard by `GuardIn` asks nothing of the heap.
