@@ -37,7 +37,7 @@ fn no_message_shows_a_value() {
   );
   heap! {
     let kept = NumberBuf::parse("77777", 9).unwrap();
-    let shown = format!("{kept:?} {:?} {:?}", kept.as_number(), kept.as_number().fit(Holds::signed(64)));
+    let shown = format!("{kept:?} {:?} {:?}", kept.as_number(), kept.as_number().fit(Holds::signed(64)).unwrap());
     assert_eq!(shown, "NumberBuf(..) Number(..) Exact(NumberBuf(..))");
   }
   let shown = format!(

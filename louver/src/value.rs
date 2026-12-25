@@ -164,6 +164,15 @@ pub enum BadValue {
   Unknown(&'static EnumMeta),
   /// The right kind in another form than this one.
   Form(&'static str),
+  /// Nothing is wrong with it: the memory in which it was to be made had no room left.
+  OutOfMemory,
+}
+
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl From<crate::OutOfMemory> for BadValue {
+  fn from(_: crate::OutOfMemory) -> Self {
+    Self::OutOfMemory
+  }
 }
 
 impl fmt::Display for BadValue {
@@ -180,6 +189,7 @@ impl fmt::Display for BadValue {
         Ok(())
       }
       Self::Form(want) => write!(f, "{want} is wanted"),
+      Self::OutOfMemory => f.write_str("no memory was left for it"),
     }
   }
 }

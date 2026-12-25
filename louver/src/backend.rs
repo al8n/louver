@@ -1,7 +1,6 @@
 //! What a backend says of itself, and what an application brings.
 use crate::{FieldPath, FieldRef, Use};
 use core::fmt;
-use std::{boxed::Box, vec::Vec};
 use vitrina::View;
 
 #[cfg(test)]
@@ -69,16 +68,16 @@ impl fmt::Display for Reason {
 
 /// What a backend can answer of an entity. A gate that holds one refuses the rest before anything
 /// runs.
+///
+/// `via` are the relations that lead from the request's own rows to those of the field, the nearest
+/// first: empty for a field of the rows themselves.
 pub trait Profile {
   /// Whether it answers this use of that member or relation.
-  fn answers(&self, field: FieldPath, usage: Use) -> Answer;
-
-  /// The profile of the rows to which that relation leads.
-  fn far(&self, relation: FieldPath) -> Box<dyn Profile + '_>;
+  fn answers(&self, via: &[FieldPath], field: FieldPath, usage: Use) -> Answer;
 
   /// Whether an index serves that relation by equal members, on the side that is read.
-  fn is_indexed(&self, relation: FieldPath) -> bool {
-    let _ = relation;
+  fn is_indexed(&self, via: &[FieldPath], relation: FieldPath) -> bool {
+    let _ = (via, relation);
     false
   }
 }
@@ -97,12 +96,14 @@ pub trait Seal {
   /// How many bytes it adds at most.
   fn overhead(&self) -> usize;
 
-  /// Seals the token in place. `bind` is what it belongs to, and is not in it: an AEAD's associated
-  /// data.
-  fn seal(&self, bind: &[u8], token: &mut Vec<u8>) -> Result<(), SealError>;
+  /// Seals the first `len` bytes in place, and says how long they are then. Behind them lie at
+  /// least [`overhead`](Self::overhead) more for it to use. `bind` is what the token belongs to, and
+  /// is not in it: an AEAD's associated data.
+  fn seal(&self, bind: &[u8], token: &mut [u8], len: usize) -> Result<usize, SealError>;
 
-  /// Undoes it. An error tells nothing of the reason.
-  fn open(&self, bind: &[u8], token: &mut Vec<u8>) -> Result<(), SealError>;
+  /// Undoes it, in place too: what is opened is the first bytes of `token`, and so many of them. An
+  /// error tells nothing of the reason.
+  fn open(&self, bind: &[u8], token: &mut [u8]) -> Result<usize, SealError>;
 }
 
 /// A token could not be sealed or opened.

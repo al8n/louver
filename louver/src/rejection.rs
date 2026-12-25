@@ -1,5 +1,5 @@
 //! Why a question is not asked, in words that may go to whoever asked.
-use crate::{BadValue, FieldPath, Limit, Meta, Reason, Use};
+use crate::{BadValue, FieldPath, Limit, Meta, OutOfMemory, Reason, Use};
 use core::fmt;
 use vitrina::View;
 
@@ -46,7 +46,8 @@ asks! {
   Is "is" IsFound "isFound" IsNull "isNull" DiffersFrom "differsFrom"
 }
 
-/// What is wrong with a page token.
+/// What is wrong with a page token. A value of it for which no memory was left is no fault of the
+/// token: that is [`Rejection::OutOfMemory`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, View)]
 #[view(view = copy)]
 #[non_exhaustive]
@@ -234,6 +235,8 @@ pub enum Rejection {
     /// Why the backend does not answer it.
     reason: Reason,
   },
+  /// The memory in which it was asked had no room left. It says nothing of what was asked.
+  OutOfMemory,
   /// This version of louver does not answer it yet.
   NotYet {
     /// What it does not answer.
@@ -254,11 +257,28 @@ impl Rejection {
       most: which.cap(),
     })
   }
+
+  /// An operand that is no value of its member's type. Where only the memory had no room for it, that
+  /// is said: it is no fault of whoever asked.
+  #[cfg(test)]
+  pub(crate) fn operand(field: FieldPath, ask: Option<Ask>, why: BadValue) -> Self {
+    match why {
+      BadValue::OutOfMemory => Self::OutOfMemory,
+      why => Self::Operand(OperandRejection { field, ask, why }),
+    }
+  }
+}
+
+impl From<OutOfMemory> for Rejection {
+  fn from(_: OutOfMemory) -> Self {
+    Self::OutOfMemory
+  }
 }
 
 impl fmt::Display for Rejection {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     match self {
+      Self::OutOfMemory => f.write_str("no memory was left for it"),
       Self::Unknown(UnknownRejection { field }) if field.at().is_empty() => {
         write!(f, "`{field}` has no member or relation of that name")
       }

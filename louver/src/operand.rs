@@ -1,8 +1,12 @@
 //! A value that is kept: what a filter compares with, or what a page token held.
-use crate::{Nanos, NumberBuf, ValueRef};
+use crate::{Nanos, NumberBuf, OutOfMemory, ValueRef};
 use core::{cmp::Ordering, fmt};
 use packvec::{Bytes, Utf8Bytes};
-use std::{string::String, vec::Vec};
+use std::{
+  alloc::{Layout, handle_alloc_error},
+  string::String,
+  vec::Vec,
+};
 
 #[derive(Clone)]
 pub(crate) enum Operand {
@@ -51,7 +55,11 @@ impl From<ValueRef<'_>> for Operand {
   fn from(v: ValueRef<'_>) -> Self {
     match v {
       ValueRef::Bool(v) => Self::Bool(v),
-      ValueRef::Number(v) => Self::Number(v.into()),
+      // no room for it ends the process, as it does for the text and the bytes below
+      ValueRef::Number(v) => match NumberBuf::try_from(v) {
+        Ok(v) => Self::Number(v),
+        Err(OutOfMemory) => handle_alloc_error(Layout::new::<NumberBuf>()),
+      },
       ValueRef::Float(v) => Self::Float(v),
       ValueRef::Text(v) => match Utf8Bytes::try_copy_from_str(v) {
         Ok(v) => Self::Text(v),

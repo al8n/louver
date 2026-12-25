@@ -23,7 +23,7 @@ fn an_operand_is_fitted_and_never_rounded() {
     let s = of.scale();
     for t in 0..4u32 {
       for v in -150i128..=150 {
-        let fit = Number::int(v).over(t).fit(of);
+        let fit = Number::int(v).over(t).fit(of).unwrap();
         for x in lo..=hi {
           // x / 10^s against v / 10^t
           let want = (x * 10i128.pow(t)).cmp(&(v * 10i128.pow(s)));
@@ -136,7 +136,7 @@ fn a_wide_operand_is_fitted_like_a_narrow_one() {
       Fit::Below => 3,
     }] += 1;
     stored_as(&v, &mut |how, n| {
-      let got = match n.fit(of) {
+      let got = match n.fit(of).unwrap() {
         Fit::Exact(b) => Fit::Exact(Dec {
           scale: 0,
           ..Dec::read(&b.as_number())
@@ -162,6 +162,7 @@ fn a_decimal_is_fitted_at_the_ends_of_its_bytes() {
     .as_number()
     .over(8)
     .fit(of)
+    .unwrap()
   {
     Fit::Exact(b) => format!(
       "exact {}",
@@ -193,7 +194,13 @@ fn a_decimal_is_fitted_at_the_ends_of_its_bytes() {
   );
   // the two numbers of the documentation, end to end
   let price = Holds::decimal(18, 8);
-  let at = |text: &str, of| NumberBuf::parse(text, 99).unwrap().as_number().fit(of);
+  let at = |text: &str, of| {
+    NumberBuf::parse(text, 99)
+      .unwrap()
+      .as_number()
+      .fit(of)
+      .unwrap()
+  };
   assert_eq!(
     at("64250.5", price),
     Fit::Exact(NumberBuf::parse("64250.50000000", 99).unwrap())
@@ -231,9 +238,9 @@ fn a_decimal_is_fitted_at_the_ends_of_its_bytes() {
   // a scale of four billion digits costs nothing
   assert_eq!(
     [
-      Number::int(1).over(u32::MAX).fit(price),
-      Number::int(-1).over(u32::MAX).fit(price),
-      Number::int(7).fit(Holds::decimal(20, 65_535))
+      Number::int(1).over(u32::MAX).fit(price).unwrap(),
+      Number::int(-1).over(u32::MAX).fit(price).unwrap(),
+      Number::int(7).fit(Holds::decimal(20, 65_535)).unwrap()
     ],
     [
       Fit::Between(NumberBuf::parse("0", 9).unwrap()),
@@ -246,8 +253,13 @@ fn a_decimal_is_fitted_at_the_ends_of_its_bytes() {
 #[test]
 fn an_instant_is_fitted_to_the_unit_of_its_column() {
   // nanoseconds are a number of scale 9, and a column of 64 bits holds one of scale 0, 3, 6 or 9
-  let fit = |nanos: i128, scale| Number::int(nanos).over(9).fit(Holds::decimal(18, scale));
-  let whole = |v: i128, scale| NumberBuf::from(Number::int(v).over(scale));
+  let fit = |nanos: i128, scale| {
+    Number::int(nanos)
+      .over(9)
+      .fit(Holds::decimal(18, scale))
+      .unwrap()
+  };
+  let whole = |v: i128, scale| NumberBuf::try_from(Number::int(v).over(scale)).unwrap();
   assert_eq!(
     [fit(1_500, 6), fit(-1, 6), fit(1_000, 6), fit(1_500, 9)],
     [

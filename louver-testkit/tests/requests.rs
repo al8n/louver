@@ -83,6 +83,8 @@ fn cell<K: Scalar>(v: &K::Value) -> Cell<'_> {
 }
 
 impl Row for Place {
+  type Entity = Self;
+
   fn cell(&self, member: u16) -> Cell<'_> {
     match member {
       0 => cell::<String>(&self.city),
@@ -96,6 +98,8 @@ impl Row for Place {
 }
 
 impl Row for Project {
+  type Entity = Self;
+
   fn cell(&self, member: u16) -> Cell<'_> {
     match member {
       0 => cell::<i64>(&self.id),
@@ -110,6 +114,8 @@ impl Row for Project {
 }
 
 impl Row for Issue {
+  type Entity = Self;
+
   fn cell(&self, member: u16) -> Cell<'_> {
     match member {
       0 => cell::<i64>(&self.id),
@@ -306,17 +312,13 @@ impl Policy for Silent {}
 struct Titles;
 
 impl Profile for Titles {
-  fn answers(&self, field: FieldPath, usage: Use) -> Answer {
+  fn answers(&self, _: &[FieldPath], field: FieldPath, usage: Use) -> Answer {
     match (format!("{field}").as_str(), usage) {
       ("Issue.title", Use::Test(test)) if test.op() == Op::In => Answer::Exact,
       ("Issue.project", _) => Answer::Refused(Reason::Relation),
       ("Issue.title", Use::Order) => Answer::Refused(Reason::Other("it sorts by rank")),
       _ => Answer::Refused(Reason::Unknown),
     }
-  }
-
-  fn far(&self, _: FieldPath) -> Box<dyn Profile + '_> {
-    Box::new(Self)
   }
 }
 
@@ -348,17 +350,16 @@ impl Seal for Toy {
     1
   }
 
-  fn seal(&self, bind: &[u8], token: &mut Vec<u8>) -> Result<(), SealError> {
-    token.push(self.tag(bind, token));
-    Ok(())
+  fn seal(&self, bind: &[u8], token: &mut [u8], len: usize) -> Result<usize, SealError> {
+    let tag = self.tag(bind, token.get(..len).ok_or(SealError)?);
+    *token.get_mut(len).ok_or(SealError)? = tag;
+    Ok(len + 1)
   }
 
-  fn open(&self, bind: &[u8], token: &mut Vec<u8>) -> Result<(), SealError> {
-    let tag = token.pop().ok_or(SealError)?;
-    if tag == self.tag(bind, token) {
-      Ok(())
-    } else {
-      Err(SealError)
+  fn open(&self, bind: &[u8], token: &mut [u8]) -> Result<usize, SealError> {
+    match token {
+      [token @ .., tag] if *tag == self.tag(bind, token) => Ok(token.len()),
+      _ => Err(SealError),
     }
   }
 }
@@ -376,16 +377,16 @@ fn an_application_brings_its_own_and_louver_holds_it_by_reference() {
   let profile: &dyn Profile = &Titles;
   let field = |at| FieldPath::new(Meta::of::<Issue>(), at);
   let by_title = field(Issue::TITLE.steps());
-  let why = profile.answers(by_title, Use::Order);
+  let why = profile.answers(&[], by_title, Use::Order);
   assert_eq!(why, Answer::Refused(Reason::Other("it sorts by rank")));
-  assert!(!profile.far(by_title).is_indexed(by_title));
+  assert!(!profile.is_indexed(&[], by_title));
   let seal: &dyn Seal = &Toy(0x5A);
-  let mut token = b"title=7".to_vec();
-  seal.seal(b"Issue", &mut token).unwrap();
-  assert_eq!(token.len(), 7 + seal.overhead());
-  assert_eq!(seal.open(b"Project", &mut token.clone()), Err(SealError));
-  seal.open(b"Issue", &mut token).unwrap();
-  assert_eq!((&token[..], seal.hides()), (&b"title=7"[..], false));
+  let mut token = *b"title=7..";
+  let len = seal.seal(b"Issue", &mut token, 7);
+  assert_eq!(len, Ok(7 + seal.overhead()));
+  assert_eq!(seal.open(b"Project", &mut token[..8]), Err(SealError));
+  assert_eq!(seal.open(b"Issue", &mut token[..8]), Ok(7));
+  assert_eq!((&token[..7], seal.hides()), (&b"title=7"[..], false));
 }
 
 #[test]

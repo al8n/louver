@@ -1,7 +1,7 @@
 //! What is asked of an entity: which rows, in which order, and how many.
 use crate::{
   Cell, Entity, FieldPath, Filter, KeyPaths, Limit, Link, MemberMeta, Members, Meta, Path,
-  Rejection, Scalar, Steps, ValueRef,
+  Rejection, Row, Scalar, Steps, ValueRef,
   meta::leaves,
   operand::Operand,
   ops::HasOrd,
@@ -107,8 +107,10 @@ impl<E, K> From<Path<E, K, Far>> for Wanted<E> {
 }
 
 /// A page of a list: how many rows, from which end, and beyond which position.
-#[derive(Clone, Default, View)]
-pub struct Take {
+///
+/// It lends its tokens. A request keeps its own copy of them.
+#[derive(Clone, Copy, Default, View)]
+pub struct Take<'t> {
   /// Whether it is the last rows that are asked for.
   #[view(get(rename = is_last, const))]
   last: bool,
@@ -116,14 +118,14 @@ pub struct Take {
   #[view(get(const))]
   size: Option<u32>,
   /// The token of the row after which the page starts.
-  #[view(option, get(rename = after_token), with(rename = after, into), skip(ref, ref_mut))]
-  after: Option<String>,
+  #[view(option, get(rename = after_token), with(rename = after), skip(ref, ref_mut))]
+  after: Option<&'t str>,
   /// The token of the row before which the page ends.
-  #[view(option, get(rename = before_token), with(rename = before, into), skip(ref, ref_mut))]
-  before: Option<String>,
+  #[view(option, get(rename = before_token), with(rename = before), skip(ref, ref_mut))]
+  before: Option<&'t str>,
 }
 
-impl Take {
+impl Take<'_> {
   /// The first rows. Go on by [`after`](Self::after).
   pub fn first(size: u32) -> Self {
     Self {
@@ -142,7 +144,7 @@ impl Take {
 }
 
 /// It shows no token: one holds a row's values.
-impl fmt::Debug for Take {
+impl fmt::Debug for Take<'_> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     f.debug_struct("Take")
       .field("last", &self.last)
@@ -286,9 +288,10 @@ pub struct Request<E> {
   #[view(into(vis = pub(crate), attrs(cfg(test))))]
   keys: Option<KeyList>,
   order: Vec<SortKey<E>>,
-  /// This page.
-  #[view(with(rename = take))]
-  take: Take,
+  /// This page, and its tokens beside it.
+  take: Take<'static>,
+  after: Option<String>,
+  before: Option<String>,
   with: Vec<Wanted<E>>,
 }
 
@@ -298,7 +301,9 @@ impl<E> Clone for Request<E> {
       filter: self.filter.clone(),
       keys: self.keys.clone(),
       order: self.order.clone(),
-      take: self.take.clone(),
+      take: self.take,
+      after: self.after.clone(),
+      before: self.before.clone(),
       with: self.with.clone(),
     }
   }
@@ -306,11 +311,16 @@ impl<E> Clone for Request<E> {
 
 impl<E> fmt::Debug for Request<E> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    let take = Take {
+      after: self.after.as_deref(),
+      before: self.before.as_deref(),
+      ..self.take
+    };
     f.debug_struct("Request")
       .field("filter", &self.filter)
       .field("keys", &self.keys)
       .field("order", &self.order)
-      .field("take", &self.take)
+      .field("take", &take)
       .field("with", &self.with)
       .finish()
   }
@@ -323,6 +333,8 @@ impl<E> From<Filter<E>> for Request<E> {
       keys: None,
       order: vec![],
       take: Take::default(),
+      after: None,
+      before: None,
       with: vec![],
     }
   }
@@ -338,6 +350,19 @@ impl<E> Request<E> {
   #[must_use]
   pub fn filter(mut self, more: Filter<E>) -> Self {
     self.filter = self.filter.and(more);
+    self
+  }
+
+  /// This page. Its tokens are copied.
+  #[must_use]
+  pub fn take(mut self, page: Take<'_>) -> Self {
+    self.after = page.after.map(Into::into);
+    self.before = page.before.map(Into::into);
+    self.take = Take {
+      last: page.last,
+      size: page.size,
+      ..Take::default()
+    };
     self
   }
 
@@ -393,9 +418,9 @@ impl<E: Entity> Request<E> {
 
   /// The rows to which a relation leads from these: each once, and none for a key with a null in
   /// it.
-  pub fn targets<'a, S: Members, A>(
-    relation: Link<S, E, A>,
-    rows: impl IntoIterator<Item = &'a S>,
+  pub fn targets<'a, S: Members, M>(
+    relation: Link<S, E, M>,
+    rows: impl IntoIterator<Item = &'a (impl Row<Entity = S> + 'a)>,
   ) -> Self {
     let (of, from) = (Meta::of::<E>(), Meta::of::<S>());
     let reach = match Reach::new(from, relation.at()) {

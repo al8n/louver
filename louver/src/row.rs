@@ -19,7 +19,15 @@ pub enum Cell<'a> {
 /// How one evaluator reads every type: a member by its number, which is its place in the metadata.
 ///
 /// It lends and never makes, since it runs for each row.
+///
+/// Rows of one entity may be of several types: `Issue<A>` for every allocator `A`, or a view that
+/// only borrows. Each names the one type that has the metadata.
 pub trait Row {
+  /// Whose metadata say which number is which member. A type without a parameter names itself.
+  type Entity
+  where
+    Self: Sized;
+
   /// What stands at that member. A number that is no member's gives [`Cell::Null`].
   fn cell(&self, member: u16) -> Cell<'_>;
 

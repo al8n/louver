@@ -584,7 +584,7 @@ impl<R, K: Scalar, N> Path<R, K, N> {
 
   /// It lies in that range, whose start is in it and whose end is not. One that ends before it
   /// starts is refused where the filter is checked; one that ends where it starts has no row.
-  pub fn within(self, of: Range<K::Value>) -> Filter<R>
+  pub fn in_range(self, of: Range<K::Value>) -> Filter<R>
   where
     K::Ops: HasOrd,
   {

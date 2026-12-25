@@ -121,6 +121,7 @@ fn a_refusal_names_the_member_and_the_way_out() {
       "the guard of `Issue` is made from a context of another type than this query's",
     ),
     (Rejection::OtherQuery, "this is a part of another query"),
+    (Rejection::OutOfMemory, "no memory was left for it"),
     (
       Rejection::NotThisEntity(NotThisEntityRejection {
         want: of,
@@ -173,4 +174,16 @@ fn an_operator_is_named_as_the_inputs_name_it() {
   let asks: Vec<String> = Ask::ALL.iter().map(|ask| format!("{ask}")).collect();
   assert_eq!(asks.len(), named.len());
   assert_eq!(asks.into_iter().collect::<BTreeSet<_>>(), named);
+}
+
+/// It is the server's matter that no memory was left, and no fault of the value.
+#[test]
+fn a_value_that_had_no_room_is_no_bad_operand() {
+  let field = FieldPath::new(Meta::of::<Issue>(), Issue::TITLE.at());
+  let of = |why| Rejection::operand(field, Some(Ask::Eq), why);
+  assert_eq!(of(BadValue::OutOfMemory), Rejection::OutOfMemory);
+  assert_eq!(
+    format!("{}", of(BadValue::Range)),
+    "`Issue.title`, `eq`: outside what the type holds"
+  );
 }

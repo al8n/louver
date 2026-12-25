@@ -220,11 +220,16 @@ pub trait Unknown: Sized {
 
   /// What it holds.
   fn held(&self) -> Held<'_>;
+}
 
-  /// One that holds this name. `None` if it holds no names, or none so long.
-  fn from_name(_: &str) -> Option<Self> {
-    None
-  }
+/// A type that a catch-all may hold in an enum whose values are made in the memory of `A`.
+#[diagnostic::on_unimplemented(
+  message = "a catch-all of `{Self}` cannot be made in the memory of `{A}`",
+  note = "`String` lives on the heap alone: an enum for an arena takes the allocator, `Kind<A>`, and holds a `packvec::Utf8Bytes<A>`"
+)]
+pub trait UnknownIn<A>: Unknown {
+  /// One that holds this name. `None` if it holds no names.
+  fn from_name_in(name: &str, alloc: &A) -> Result<Option<Self>, BadValue>;
 }
 
 /// A type that a catch-all may hold in an enum that is stored by number.
@@ -246,6 +251,12 @@ impl Unknown for u32 {
   }
 }
 
+impl<A> UnknownIn<A> for u32 {
+  fn from_name_in(_: &str, _: &A) -> Result<Option<Self>, BadValue> {
+    Ok(None)
+  }
+}
+
 impl UnknownNumber for u32 {
   fn number(&self) -> u32 {
     *self
@@ -263,25 +274,30 @@ impl Unknown for std::string::String {
   fn held(&self) -> Held<'_> {
     Held::Name(self)
   }
-
-  fn from_name(name: &str) -> Option<Self> {
-    Some(name.into())
-  }
 }
 
 #[cfg(any(feature = "std", feature = "alloc"))]
-impl Unknown for packvec::Utf8Bytes {
+impl<A: std::alloc::Allocator> Unknown for packvec::Utf8Bytes<A> {
   const FREE: bool = true;
 
   fn held(&self) -> Held<'_> {
     Held::Name(self.as_str())
   }
+}
 
-  /// On a target without pointer-wide atomics packvec keeps no more than lies in the handle, 30
-  /// bytes where a pointer has 64 bits and 14 where it has 32, unless its feature
-  /// `extra-platforms` is on. A longer name is `None` there, and so reads like one that a closed
-  /// enum does not have. `String` has no such limit.
-  fn from_name(name: &str) -> Option<Self> {
-    Self::try_copy_from_str(name).ok()
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl UnknownIn<std::alloc::Global> for std::string::String {
+  fn from_name_in(name: &str, alloc: &std::alloc::Global) -> Result<Option<Self>, BadValue> {
+    <Self as crate::LiftIn<_>>::lift_in(ValueRef::Text(name), alloc).map(Some)
+  }
+}
+
+/// On a target without pointer-wide atomics packvec keeps no more than lies in the handle, 30 bytes
+/// where a pointer has 64 bits and 14 where it has 32, unless its feature `extra-platforms` is on. A
+/// longer name is [`BadValue::Range`] there. `String` has no such limit.
+#[cfg(any(feature = "std", feature = "alloc"))]
+impl<A: std::alloc::Allocator + Clone> UnknownIn<A> for packvec::Utf8Bytes<A> {
+  fn from_name_in(name: &str, alloc: &A) -> Result<Option<Self>, BadValue> {
+    <Self as crate::LiftIn<_>>::lift_in(ValueRef::Text(name), alloc).map(Some)
   }
 }

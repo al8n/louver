@@ -3,3 +3,4 @@
 
 pub mod cases;
 pub mod corpus;
+pub mod memory;

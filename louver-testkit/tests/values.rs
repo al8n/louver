@@ -321,15 +321,15 @@ fn a_short_operand_is_kept_without_a_heap() {
   let n = blocks(|| {
     assert!(matches!(
       Number::int(642_505).over(1).fit(Holds::decimal(18, 8)),
-      Fit::Exact(_)
+      Ok(Fit::Exact(_))
     ));
     assert!(matches!(
       Number::int(5).over(9).fit(Holds::decimal(18, 8)),
-      Fit::Between(_)
+      Ok(Fit::Between(_))
     ));
     assert!(matches!(
       Number::wide(&wide).fit(Holds::unsigned(256)),
-      Fit::Exact(_)
+      Ok(Fit::Exact(_))
     ));
   });
   assert_eq!(n, 0);
