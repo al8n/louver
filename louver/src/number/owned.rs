@@ -31,6 +31,21 @@ fn short(mut be: &[u8]) -> &[u8] {
   be
 }
 
+impl Number<'_> {
+  /// How many bytes that has, without making it.
+  pub(crate) fn len(&self) -> usize {
+    let sign = if self.repr.negative() { u64::MAX } else { 0 };
+    let mut limbs = (0..self.repr.limbs())
+      .rev()
+      .map(|i| (i, self.repr.limb(i) ^ sign));
+    match limbs.find(|(_, limb)| *limb != 0) {
+      // so many bits that are not the sign's, and one that is
+      Some((i, limb)) => 8 * i + (limb.ilog2() as usize + 1) / 8 + 1,
+      None => usize::from(self.repr.negative()),
+    }
+  }
+}
+
 impl NumberBuf {
   /// Plain decimal text, exact: a sign for one below zero, digits, and a point with digits on both
   /// sides.
@@ -90,7 +105,8 @@ impl<A: Allocator> NumberBuf<A> {
     Ok(Self { be, scale })
   }
 
-  /// That number, kept in the caller's memory. One of 30 bytes takes none of it.
+  /// That number, kept in the caller's memory. One of 30 bytes that is lent in at most four limbs
+  /// takes none of it.
   pub fn keep_in(n: Number<'_>, alloc: A) -> Result<Self, OutOfMemory>
   where
     A: Clone,
@@ -113,11 +129,6 @@ impl<A: Allocator> NumberBuf<A> {
       b.copy_from_slice(&n.repr.limb(i).to_be_bytes())
     }
     Self::new_in(be, n.scale, alloc)
-  }
-
-  /// The bytes of its shortest form.
-  pub(crate) fn len(&self) -> usize {
-    self.be.len()
   }
 
   /// The number, borrowed.

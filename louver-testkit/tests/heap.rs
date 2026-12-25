@@ -1,0 +1,531 @@
+//! What is made on the program's heap, where that has no memory left: a filter, a request and a
+//! value are whole, or have the word for it, and nothing ends the process.
+#![allow(dead_code)]
+
+use louver::{enums::*, guard::*, ops, path::*, plan::Context, *};
+use louver_testkit::memory::{Heap, Metered, whole_or_out_of_heap as whole};
+use std::fmt::Debug;
+
+#[global_allocator]
+static HEAP: Heap = Heap;
+
+/// Longer than the thirty bytes that lie in an operand.
+const LONG: Text = Text("a text that does not lie in the operand");
+
+// ---- values that own no memory, since a test may only take in what lies elsewhere
+#[derive(Clone, Copy)]
+struct Text(&'static str);
+
+impl Scalar for Text {
+  type Value = Self;
+  type Kind = kind::Text;
+  type Ops = ops::Textual;
+
+  fn lower(v: &Self) -> &str {
+    v.0
+  }
+}
+
+/// So many limbs.
+#[derive(Clone, Copy)]
+struct Wide(usize);
+
+impl Limbs for Wide {
+  fn negative(&self) -> bool {
+    false
+  }
+
+  fn limbs(&self) -> usize {
+    self.0
+  }
+
+  fn limb(&self, _: usize) -> u64 {
+    7
+  }
+}
+
+impl Scalar for Wide {
+  type Value = Self;
+  type Kind = kind::Number;
+  type Ops = ops::Ordered;
+
+  fn lower(v: &Self) -> Number<'_> {
+    Number::wide(v)
+  }
+}
+
+#[derive(Clone, Copy)]
+struct Rights(u32);
+
+impl Scalar for Rights {
+  type Value = Self;
+  type Kind = kind::Number;
+  type Ops = ops::Flags;
+  const HOLDS: Holds = Holds::flags(0b111);
+
+  fn lower(v: &Self) -> Number<'_> {
+    Number::int(i128::from(v.0))
+  }
+}
+
+/// What it does not know has no name to be written by.
+#[derive(Clone, Copy)]
+struct State(u32);
+
+static STATE: EnumMeta = EnumMeta::by_name("state", &[EnumValue::new("todo")]);
+
+impl Scalar for State {
+  type Value = Self;
+  type Kind = kind::Text;
+  type Ops = ops::Equal;
+  const ENUM: Option<&'static EnumMeta> = Some(&STATE);
+
+  fn lower(v: &Self) -> &str {
+    if v.0 == 0 { "todo" } else { NO_NAME }
+  }
+
+  fn storable(v: &Self) -> Result<(), Unstorable> {
+    match v.0 {
+      0 => Ok(()),
+      n => Err(Unstorable::new("state", n)),
+    }
+  }
+}
+
+// ---- entities
+#[derive(Clone, Copy)]
+struct Shift {
+  start: i64,
+  end: Option<i64>,
+  room: Text,
+}
+
+struct Project {
+  id: i64,
+}
+
+struct Issue {
+  id: i64,
+  project_id: i64,
+  state: State,
+  project_ids: Vec<i64>,
+}
+
+/// Its key has two parts, and the first of them asks for memory. Its relation compares a whole
+/// composite.
+struct Seat {
+  room: Text,
+  no: i64,
+  shift: Shift,
+}
+
+const DAY: Shift = Shift {
+  start: 1,
+  end: None,
+  room: LONG,
+};
+
+impl Shift {
+  const START: Path<Shift, i64> = Path::new(0);
+  const END: Path<Shift, i64, Maybe> = Path::new(1);
+  const ROOM: Path<Shift, Text> = Path::new(2);
+}
+
+impl Project {
+  const ID: Path<Project, i64> = Path::new(0);
+  const ISSUES: Link<Project, Issue, Many> = Issue::PROJECT.back(0, "issues");
+}
+
+impl Issue {
+  const ID: Path<Issue, i64> = Path::new(0);
+  const PROJECT_ID: Path<Issue, i64> = Path::new(1);
+  const TITLE: Path<Issue, Text, Maybe> = Path::new(2);
+  const WEIGHT: Path<Issue, Wide> = Path::new(3);
+  const RIGHTS: Path<Issue, Rights> = Path::new(4);
+  const STATE: Path<Issue, State> = Path::new(5);
+  const SHIFT: Path<Issue, Whole<Shift>> = Path::new(6);
+  const TAGS: Path<Issue, List<Text>> = Path::new(7);
+  const PROJECT_IDS: Path<Issue, List<i64>> = Path::new(8);
+
+  const PROJECT: Link<Issue, Project, One> =
+    Link::reference(0, "project", &[pair(Issue::PROJECT_ID, Project::KEY.0)]);
+  const PROJECTS: Link<Issue, Project, Many> = Link::references(
+    1,
+    "projects",
+    Issue::PROJECT_IDS,
+    &[pair(Issue::PROJECT_IDS.item(), Project::KEY.0)],
+  );
+  const ALIKE: Link<Issue, Issue, Many> =
+    Link::join(2, "alike", &[pair(Issue::STATE, Issue::STATE)]);
+}
+
+impl Seat {
+  const ROOM: Path<Seat, Text> = Path::new(0);
+  const NO: Path<Seat, i64> = Path::new(1);
+  const SHIFT: Path<Seat, Whole<Shift>> = Path::new(2);
+
+  const SAME: Link<Seat, Seat, Many> = Link::join(
+    0,
+    "same",
+    &[pair(Seat::SHIFT, Seat::SHIFT), pair(Seat::NO, Seat::NO)],
+  );
+}
+
+fn cell<K: Scalar>(v: &K::Value) -> Cell<'_> {
+  Cell::Value(K::lower(v).into())
+}
+
+impl Row for Shift {
+  type Entity = Self;
+
+  fn cell(&self, member: u16) -> Cell<'_> {
+    match (member, &self.end) {
+      (0, _) => cell::<i64>(&self.start),
+      (1, Some(end)) => cell::<i64>(end),
+      (2, _) => cell::<Text>(&self.room),
+      _ => Cell::Null,
+    }
+  }
+
+  fn each(&self, _: u16, _: &mut dyn FnMut(Cell<'_>) -> bool) -> Option<bool> {
+    None
+  }
+}
+
+impl Row for Project {
+  type Entity = Self;
+
+  fn cell(&self, member: u16) -> Cell<'_> {
+    match member {
+      0 => cell::<i64>(&self.id),
+      _ => Cell::Null,
+    }
+  }
+
+  fn each(&self, _: u16, _: &mut dyn FnMut(Cell<'_>) -> bool) -> Option<bool> {
+    None
+  }
+}
+
+impl Row for Seat {
+  type Entity = Self;
+
+  fn cell(&self, member: u16) -> Cell<'_> {
+    match member {
+      0 => cell::<Text>(&self.room),
+      1 => cell::<i64>(&self.no),
+      2 => Cell::Row(&self.shift),
+      _ => Cell::Null,
+    }
+  }
+
+  fn each(&self, _: u16, _: &mut dyn FnMut(Cell<'_>) -> bool) -> Option<bool> {
+    None
+  }
+}
+
+impl Row for Issue {
+  type Entity = Self;
+
+  fn cell(&self, member: u16) -> Cell<'_> {
+    match member {
+      0 => cell::<i64>(&self.id),
+      1 => cell::<i64>(&self.project_id),
+      5 => cell::<State>(&self.state),
+      8 => Cell::List,
+      _ => Cell::Null,
+    }
+  }
+
+  /// It gives every element, and does not look at the answer.
+  fn each(&self, member: u16, f: &mut dyn FnMut(Cell<'_>) -> bool) -> Option<bool> {
+    if member != 8 {
+      return None;
+    }
+    for id in &self.project_ids {
+      f(cell::<i64>(id));
+    }
+    Some(false)
+  }
+}
+
+impl Members for Shift {
+  type Guarding = Anywhere;
+  const PARTS: Parts = Parts::new(
+    "Shift",
+    &[
+      Shift::START.named("start"),
+      Shift::END.named("end"),
+      Shift::ROOM.named("room"),
+    ],
+    &[],
+  );
+}
+
+impl Composite for Shift {
+  type Ops = ops::Equal;
+}
+
+impl Members for Project {
+  type Guarding = Ready;
+  const PARTS: Parts = Parts::new(
+    "Project",
+    &[Project::ID.named("id")],
+    &[Project::ISSUES.raw()],
+  );
+}
+
+impl Members for Seat {
+  type Guarding = Ready;
+  const PARTS: Parts = Parts::new(
+    "Seat",
+    &[
+      Seat::ROOM.named("room"),
+      Seat::NO.named("no"),
+      Seat::SHIFT.named("shift"),
+    ],
+    &[Seat::SAME.raw()],
+  );
+}
+
+impl Members for Issue {
+  type Guarding = Ready;
+  const PARTS: Parts = Parts::new(
+    "Issue",
+    &[
+      Issue::ID.named("id"),
+      Issue::PROJECT_ID.named("project_id"),
+      Issue::TITLE.named("title"),
+      Issue::WEIGHT.named("weight"),
+      Issue::RIGHTS.named("rights"),
+      Issue::STATE.named("state"),
+      Issue::SHIFT.named("shift"),
+      Issue::TAGS.named("tags"),
+      Issue::PROJECT_IDS.named("project_ids"),
+    ],
+    &[
+      Issue::PROJECT.raw(),
+      Issue::PROJECTS.raw(),
+      Issue::ALIKE.raw(),
+    ],
+  );
+}
+
+impl Entity for Project {
+  type Key = i64;
+  type KeyPaths = (Path<Project, i64>,);
+  const KEY: Self::KeyPaths = (Project::ID,);
+}
+
+impl Entity for Seat {
+  type Key = (Text, i64);
+  type KeyPaths = (Path<Seat, Text>, Path<Seat, i64>);
+  const KEY: Self::KeyPaths = (Seat::ROOM, Seat::NO);
+}
+
+impl Entity for Issue {
+  type Key = i64;
+  type KeyPaths = (Path<Issue, i64>,);
+  const KEY: Self::KeyPaths = (Issue::ID,);
+}
+
+// ---- whole, or the word
+fn one() -> Filter<Issue> {
+  Issue::TITLE.eq(LONG)
+}
+
+/// Three tests with an operand each, and four nodes more.
+fn some() -> Filter<Issue> {
+  let of = Issue::PROJECT.is(Project::ID.eq(7)).or(!one());
+  Filter::all([of, Issue::ID.lt(9), Issue::TITLE.is_present()])
+}
+
+#[test]
+fn a_test_is_whole_or_out_of_memory() {
+  let asked = [
+    whole(Filter::<Issue>::always),
+    whole(Filter::<Issue>::never),
+    whole(|| Issue::ID.eq(1)),
+    whole(one),
+    whole(|| Issue::TITLE.is_in([LONG; 9])),
+    whole(|| Issue::TITLE.is_in((0..9).filter(|n| n % 2 == 0).map(|_| LONG))),
+    whole(|| Issue::TITLE.is_null()),
+    whole(|| Issue::TITLE.differs_from(LONG)),
+    whole(|| Issue::TITLE.in_range(LONG..Text("b"))),
+    whole(|| Issue::TITLE.starts_with(LONG.0)),
+    whole(|| Issue::TITLE.ends_with(LONG.0)),
+    whole(|| Issue::TITLE.ascii_ci().starts_with(LONG.0)),
+    whole(|| Issue::TITLE.ascii_ci().not_in([LONG; 2])),
+    whole(|| Issue::WEIGHT.ge(Wide(4))),
+    whole(|| Issue::WEIGHT.ge(Wide(9))),
+    whole(|| Issue::RIGHTS.has_none(Rights(5))),
+    whole(|| Issue::STATE.is_in([State(0), State(7)])),
+    whole(|| Issue::SHIFT.eq(DAY)),
+    whole(|| Issue::SHIFT.then(Shift::ROOM).contains(LONG.0)),
+  ];
+  assert!(asked.iter().all(|n| *n > 0), "{asked:?}");
+}
+
+#[test]
+fn a_filter_is_whole_or_out_of_memory() {
+  let (made, long) = (some(), Filter::any((0..99).map(|_| some())));
+  let asked = [
+    whole(some),
+    whole(|| !!some()),
+    whole(|| one().and(one()).and(one()).or(one())),
+    whole(|| one().and(one().and(one().and(one())))),
+    whole(|| Filter::all([one(), Filter::never(), some(), Filter::always(), some()])),
+    whole(|| Filter::any((0..9).map(|_| some()))),
+    whole(|| {
+      Issue::TAGS.any(
+        Issue::TAGS
+          .item()
+          .eq(LONG)
+          .or(Issue::TAGS.item().contains("a")),
+      )
+    }),
+    whole(|| Issue::TAGS.has_all([LONG; 3])),
+    whole(|| Issue::TAGS.within_set([LONG; 3])),
+    whole(|| Issue::TAGS.is_empty()),
+    whole(|| Issue::TAGS.count().ge(2)),
+    whole(|| Issue::PROJECT.is_found()),
+    whole(|| Project::ISSUES.none(some())),
+    whole(|| made.clone()),
+    whole(|| long.clone().and(made.clone())),
+  ];
+  assert!(asked.iter().all(|n| *n > 0), "{asked:?}");
+}
+
+#[test]
+fn a_request_is_whole_or_out_of_memory() {
+  let rows: Vec<_> = (0..300).map(|n| Project { id: n % 150 }).collect();
+  let issue = Issue {
+    id: 1,
+    project_id: 2,
+    state: State(0),
+    project_ids: (0..300).map(|n| n % 150).collect(),
+  };
+  let shift = Shift {
+    end: Some(5),
+    ..DAY
+  };
+  let room = LONG;
+  let seats = [1, 2, 1].map(|no| Seat { room, no, shift });
+  let keys = [1, 2, 1].map(|no| (LONG, no));
+  let page = Take::first(20).after(LONG.0).before(LONG.0);
+  let full = || {
+    let sorted = Request::list().order([Issue::ID.asc(), Issue::TITLE.desc()]);
+    let sorted = sorted.order([Issue::PROJECT.then(Project::ID).asc()]);
+    let filtered = sorted.filter(one()).filter(some());
+    let with = filtered.with(Issue::PROJECT.then(Project::ID)).take(page);
+    with.with(Issue::PROJECT.then(Project::ID))
+  };
+  let made = full();
+  let asked = [
+    whole(Request::<Issue>::list),
+    whole(|| Request::from(some())),
+    whole(full),
+    whole(|| made.clone()),
+    whole(|| Request::<Issue>::by_id(&7)),
+    whole(|| Request::<Issue>::by_ids(&[7, 8, 7]).filter(some())),
+    whole(|| Request::<Issue>::by_ids([7, 8, 7].iter().filter(|n| **n > 7))),
+    whole(|| Request::targets(Project::ISSUES, &rows).take(page)),
+    whole(|| Request::targets(Project::ISSUES, &rows).clone()),
+    whole(|| Request::targets(Issue::PROJECTS, [&issue])),
+    whole(|| Request::<Seat>::by_ids(&keys)),
+    whole(|| Request::targets(Seat::SAME, &seats)),
+  ];
+  assert!(asked.iter().all(|n| *n > 0), "{asked:?}");
+}
+
+#[test]
+fn a_value_and_a_context_are_whole_or_out_of_memory() {
+  let (text, bytes) = (ValueRef::Text(LONG.0), ValueRef::Bytes(LONG.0.as_bytes()));
+  let weight = Wide(9);
+  let asked = [
+    whole(|| String::lift(text)),
+    whole(|| packvec::Utf8Bytes::lift(text)),
+    whole(|| Blob::lift(bytes)),
+    whole(|| NumberBuf::try_from(Number::wide(&weight))),
+    whole(|| NumberBuf::parse("12345678901234567890123456789012345678901234567890", 99)),
+    whole(|| Context::new([7; 9]).map(|of| of.get().is::<[i32; 9]>())),
+  ];
+  assert!(asked.iter().all(|n| *n > 0), "{asked:?}");
+}
+
+// ---- what has nothing to do with memory is said before the lack of it
+/// What is made where nothing is left says that limit. Gives how many requests there were.
+fn over<T: Debug>(limit: Limit, make: impl FnOnce() -> T) -> usize {
+  let none = Metered::granting(0);
+  let said = format!("{:?}", Heap::metered(&none, make));
+  // in the words of a filter, and in those of a request
+  let words = [format!("[too many {limit}]"), format!("which: {limit:?},")];
+  assert!(words.iter().any(|w| said.contains(w)), "{limit:?}: {said}");
+  none.asked()
+}
+
+/// It says so before it asks for any memory.
+fn refused<T: Debug>(limit: Limit, make: impl FnOnce() -> T) {
+  assert_eq!(over(limit, make), 0, "{limit:?}")
+}
+
+#[test]
+fn a_key_without_a_stored_form_is_said_before_the_memory() {
+  let issue = Issue {
+    id: 1,
+    project_id: 2,
+    state: State(7),
+    project_ids: vec![],
+  };
+  let said = [0, 1, 9].map(|n| {
+    let few = Metered::granting(n);
+    let made = Heap::metered(&few, || Request::targets(Issue::ALIKE, [&issue]));
+    (few.refused() > 0, format!("{made:?}"))
+  });
+  // the members are asked for first, and then the key is looked at
+  assert_eq!(said[0], (true, "Request(OutOfMemory)".into()));
+  assert!(
+    said[1].0 && !said[2].0 && said[1].1 == said[2].1,
+    "{said:?}"
+  );
+  assert!(said[1].1.contains("Issue.state"), "{said:?}");
+}
+
+#[test]
+fn a_limit_is_said_before_the_memory() {
+  let title = Issue::TITLE;
+  let of = |limit: Limit, more: usize| limit.cap() as usize + more;
+  let long = &*"t".repeat(of(Limit::OperandBytes, 1)).leak();
+  // it is no longer than it may be, and the end of the texts that begin with it is
+  let end = "t".repeat(of(Limit::OperandBytes, 0) - 1) + "\u{7f}";
+  let token = "t".repeat(of(Limit::Token, 1));
+  refused(Limit::OperandBytes, || title.eq(Text(long)));
+  refused(Limit::OperandBytes, || title.ends_with(long));
+  refused(Limit::OperandBytes, || title.starts_with(long));
+  refused(Limit::OperandBytes, || title.ascii_ci().starts_with(&end));
+  refused(Limit::NumberBytes, || {
+    Issue::WEIGHT.eq(Wide(of(Limit::NumberBytes, 1) / 8 + 1))
+  });
+  refused(Limit::Items, || Issue::ID.is_in(0..));
+  refused(Limit::Items, || {
+    Request::<Issue>::by_ids(std::iter::repeat(&7))
+  });
+  let keys = [Issue::ID.asc(); 9];
+  let made = Request::<Issue>::list();
+  let copy = made.clone();
+  refused(Limit::SortKeys, || copy.order(keys));
+  let copy = made.clone();
+  refused(Limit::Token, || copy.take(Take::first(1).after(&token)));
+
+  // whichever comes first, and also where the other one had no room
+  let many = || Issue::ID.is_in(0..);
+  over(Limit::Items, || one().and(many()));
+  over(Limit::Items, || many().or(one()));
+  over(Limit::Items, || !Filter::all([one(), one(), many(), one()]));
+  over(Limit::Items, || Request::from(one()).filter(many()));
+  over(Limit::Items, || Request::from(many()).filter(one()));
+  over(Limit::SortKeys, || Request::<Issue>::list().order(keys));
+  over(Limit::Token, || {
+    Request::<Issue>::list().take(Take::last(1).before(&token))
+  });
+}

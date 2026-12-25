@@ -6,3 +6,4 @@
 - Paths, relations and metadata, checked when they are compiled; filters over members, composites, collections and relations; limits.
 - Requests, and what a service brings for them: a policy, what its backend answers, a seal for its page tokens.
 - Values in the memory of a caller's allocator: `LiftIn` makes them there, and `OutOfMemory` says that no room was left.
+- Filters and requests ask before they grow: one that found no room says `OutOfMemory`, and is never a shorter one.

@@ -2,13 +2,27 @@
 //! against the same said in plain Rust.
 use super::*;
 use crate::{fixture::entities::*, path::*, *};
-use std::{boxed::Box, collections::BTreeSet, format, thread};
+use std::{boxed::Box, collections::BTreeSet, format, string::String, thread, vec};
 
 /// What a filter says of a row: `None` where a null stands in the place of a value.
 fn says<E: Members>(f: &Filter<E>, row: &E) -> Option<bool> {
-  assert_eq!(f.raw.over, None);
-  let all = f.raw.nodes.len();
-  node(&f.raw, all - 1, Some(Meta::of::<E>()), Cell::Row(row), 0)
+  let f = made(f);
+  node(
+    f,
+    f.nodes.len() - 1,
+    Some(Meta::of::<E>()),
+    Cell::Row(row),
+    0,
+  )
+}
+
+fn made<E>(f: &Filter<E>) -> &Made {
+  f.raw.0.as_ref().unwrap()
+}
+
+/// Why it was not made.
+fn why<E>(f: &Filter<E>) -> Option<Over> {
+  f.raw.0.as_ref().err().copied()
 }
 
 /// `and` over three values: the least, where false is less than unknown, and unknown than true.
@@ -51,13 +65,7 @@ fn reached<'a>(
 }
 
 /// The node at that place, of a row or an element of that type; `many` is what is counted.
-fn node(
-  f: &RawFilter,
-  at: usize,
-  of: Option<&'static Meta>,
-  row: Cell<'_>,
-  many: u64,
-) -> Option<bool> {
+fn node(f: &Made, at: usize, of: Option<&'static Meta>, row: Cell<'_>, many: u64) -> Option<bool> {
   let len = |n: usize| match &f.nodes[n] {
     Said::All(AllSaid { len }) | Said::Any(AnySaid { len }) | Said::Not(NotSaid { len }) => {
       *len as usize
@@ -354,6 +362,24 @@ fn texts_are_searched() {
     rows.ask(any_case.not_in(two()), folded(|t, v| t != v && t != "b"));
   }
   rows.done()
+}
+
+/// After `@` comes `A`, and no text has one once it is folded: `x[` lies between that and an `a`.
+#[test]
+fn the_letter_behind_a_prefix_is_not_folded() {
+  let f = Issue::TITLE.ascii_ci().starts_with("X@");
+  let passes = |title: &str| {
+    let title = Some(title.into());
+    says(
+      &f,
+      &Issue {
+        title,
+        ..Issue::default()
+      },
+    )
+  };
+  assert_eq!(["x@", "X@b"].map(passes), [Some(true); 2]);
+  assert_eq!(["x", "x[", "xa"].map(passes), [Some(false); 3]);
 }
 
 #[test]
@@ -830,8 +856,10 @@ impl Scalar for Wide {
 
 #[test]
 fn a_filter_that_is_too_large_holds_the_limit_alone() {
-  let of = |f: &Filter<Issue>| (f.raw.over, f.raw.nodes.len(), f.raw.operands.len());
-  let fits = |f: Filter<Issue>, nodes, operands| assert_eq!(of(&f), (None, nodes, operands));
+  let fits = |f: Filter<Issue>, nodes, operands| {
+    let f = made(&f);
+    assert_eq!((f.nodes.len(), f.operands.len()), (nodes, operands))
+  };
   let refused = |f: Filter<Issue>, limit| {
     let one = Issue::NO.eq(1);
     assert_eq!(format!("{f:?}"), format!("[too many {limit}]"));
@@ -844,7 +872,7 @@ fn a_filter_that_is_too_large_holds_the_limit_alone() {
       Issue::PARENT.is(f.clone()),
       f,
     ] {
-      assert_eq!(of(&f), (Some(limit), 0, 0))
+      assert_eq!(why(&f), Some(Over::Limit(limit)))
     }
   };
   let cap = |limit: Limit| limit.cap() as i64;
@@ -872,14 +900,45 @@ fn a_filter_that_is_too_large_holds_the_limit_alone() {
   refused(title.ends_with(&long), Limit::OperandBytes);
   refused(title.ascii_ci().contains(&long), Limit::OperandBytes);
   fits(title.ascii_ci().starts_with(&text(n)), 1, 2);
+  // the letter after this one is longer by a byte
+  let last = |n| text(n) + "\u{7f}";
+  fits(title.starts_with(&last(n - 2)), 1, 2);
+  refused(title.starts_with(&last(n - 1)), Limit::OperandBytes);
   let sixteen = || title.is_in((0..16).map(|_| text(n)));
   fits(sixteen(), 1, 16);
   refused(sixteen().or(title.eq(text(1))), Limit::Bytes);
-  refused(title.is_in((0..).map(|_| text(n))), Limit::Bytes);
+  refused(title.is_in((0..17).map(|_| text(n))), Limit::Bytes);
+  // a list that says it is too long is not read
+  refused(title.is_in((0..).map(|_| text(n))), Limit::Items);
   let wide = Path::<Issue, Wide>::new(1);
   let limbs = cap(Limit::NumberBytes) as usize / 8;
   fits(wide.lt(Wide(limbs, u64::MAX >> 1)), 1, 1);
   refused(wide.lt(Wide(limbs + 1, 1)), Limit::NumberBytes);
+}
+
+/// In whichever order they come, and wherever the two meet.
+#[test]
+fn of_two_reasons_a_filter_holds_the_limit() {
+  let over = |over| Filter::<Issue>::from(RawFilter(Err(over)));
+  let (memory, depth) = (Over::Memory, Over::Limit(Limit::Depth));
+  let one = || Issue::NO.eq(1);
+  for (a, b) in [(memory, depth), (depth, memory)] {
+    let many = [one(), over(a), one(), over(b), one()];
+    for f in [over(a).and(over(b)), over(a).or(over(b)), Filter::all(many)] {
+      assert_eq!(why(&f), Some(depth));
+      assert_eq!(why(&f.clone()), Some(depth))
+    }
+  }
+  for f in [
+    over(memory).and(one()),
+    one().or(over(memory)),
+    !over(memory),
+  ] {
+    assert_eq!(why(&f), Some(memory))
+  }
+  // the search for a limit has an end
+  let endless = core::iter::repeat_with(|| over(memory));
+  assert_eq!(why(&Filter::any(endless)), Some(memory));
 }
 
 #[test]
@@ -888,10 +947,11 @@ fn a_whole_that_goes_deeper_than_a_path_is_refused() {
     let one = |inner, n| Some(Box::new(Deep { inner, n }));
     *(0..=n).fold(None, one).unwrap()
   };
-  let f = Note::DEEP.eq(deep(7));
-  assert_eq!((f.raw.over, f.raw.operands.len()), (None, 16));
-  assert_eq!(Note::DEEP.eq(deep(8)).raw.over, Some(Limit::Steps));
-  assert_eq!(Note::DEEP.eq(deep(100)).raw.over, Some(Limit::Steps));
+  assert_eq!(made(&Note::DEEP.eq(deep(7))).operands.len(), 16);
+  for n in [8, 100] {
+    let steps = Some(Over::Limit(Limit::Steps));
+    assert_eq!(why(&Note::DEEP.eq(deep(n))), steps)
+  }
 }
 
 /// A question can be sent to another thread, and kept there, whatever its entity is made of.
@@ -915,9 +975,9 @@ fn no_depth_of_a_filter_reaches_the_stack() {
   let body = move || {
     let deep = (0..1_900).fold(one(0), |f, n| !f.and(one(n)).or(one(n)));
     let copy = deep.clone();
-    assert_eq!(copy.raw.nodes.len(), 1 + 5 * 1_900);
+    assert_eq!(made(&copy).nodes.len(), 1 + 5 * 1_900);
     let both = copy.and(one(1));
-    assert_eq!((both.raw.over, both.raw.nodes.len()), (None, 3 + 5 * 1_900));
+    assert_eq!(made(&both).nodes.len(), 3 + 5 * 1_900);
     drop(deep);
     assert!(format!("{both:?}").len() > 1_900);
   };

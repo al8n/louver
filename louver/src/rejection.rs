@@ -1,5 +1,5 @@
 //! Why a question is not asked, in words that may go to whoever asked.
-use crate::{BadValue, FieldPath, Limit, Meta, OutOfMemory, Reason, Use};
+use crate::{BadValue, FieldPath, Limit, Meta, OutOfMemory, Reason, Use, filter::Over};
 use core::fmt;
 use vitrina::View;
 
@@ -272,6 +272,15 @@ impl Rejection {
 impl From<OutOfMemory> for Rejection {
   fn from(_: OutOfMemory) -> Self {
     Self::OutOfMemory
+  }
+}
+
+impl From<Over> for Rejection {
+  fn from(over: Over) -> Self {
+    match over {
+      Over::Limit(which) => Self::over(which),
+      Over::Memory => Self::OutOfMemory,
+    }
   }
 }
 

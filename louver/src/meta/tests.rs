@@ -57,3 +57,23 @@ fn a_guard_is_made_from_its_own_context_alone() {
   ];
   assert_eq!(guarded.map(Meta::is_guarded), [true, false, false]);
 }
+
+#[test]
+fn a_walk_says_so_where_it_cannot_note_every_type() {
+  let asked = core::cell::Cell::new(0);
+  let none = |_: &'static Meta| {
+    asked.set(asked.get() + 1);
+    false
+  };
+  // with the innermost they are 64, and then 65
+  let most = Meta::of::<SixtyThree<Place>>().any_within(none);
+  assert_eq!((most, asked.get()), (Some(false), 64));
+  assert_eq!(
+    Meta::of::<Around<SixtyThree<Place>>>().any_within(none),
+    None
+  );
+  // one that holds itself has an end
+  asked.set(0);
+  assert_eq!(Meta::of::<Note>().any_within(none), Some(false));
+  assert!(asked.get() < 9);
+}

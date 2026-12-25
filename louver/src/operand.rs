@@ -1,25 +1,17 @@
 //! A value that is kept: what a filter compares with, or what a page token held.
 use crate::{Nanos, NumberBuf, OutOfMemory, ValueRef};
 use core::{cmp::Ordering, fmt};
-use packvec::{Bytes, Utf8Bytes};
-use std::{
-  alloc::{Layout, handle_alloc_error},
-  string::String,
-  vec::Vec,
-};
+use packvec::{BytesMut, Utf8BytesMut};
 
+/// A short text, and a short number, lies in the value itself.
 #[derive(Clone)]
 pub(crate) enum Operand {
   Bool(bool),
   Number(NumberBuf),
   Float(f64),
-  Text(Utf8Bytes),
-  Bytes(Bytes),
+  Text(Utf8BytesMut),
+  Bytes(BytesMut),
   Time(Nanos),
-  /// One that packvec refuses: it is long, and the target has no pointer-wide atomics to share its
-  /// storage by.
-  LongText(String),
-  LongBytes(Vec<u8>),
 }
 
 impl Operand {
@@ -31,46 +23,37 @@ impl Operand {
       Self::Text(v) => ValueRef::Text(v.as_str()),
       Self::Bytes(v) => ValueRef::Bytes(v.as_ref()),
       Self::Time(v) => ValueRef::Time(*v),
-      Self::LongText(v) => ValueRef::Text(v),
-      Self::LongBytes(v) => ValueRef::Bytes(v),
     }
   }
 
-  /// How many bytes it counts for, against the limits.
-  pub(crate) fn len(&self) -> usize {
-    match self {
-      Self::Bool(_) => 1,
-      Self::Number(v) => v.len(),
-      Self::Float(_) => 8,
-      Self::Time(_) => 16,
-      Self::Text(v) => v.as_str().len(),
-      Self::Bytes(v) => AsRef::<[u8]>::as_ref(v).len(),
-      Self::LongText(v) => v.len(),
-      Self::LongBytes(v) => v.len(),
-    }
-  }
-}
-
-impl From<ValueRef<'_>> for Operand {
-  fn from(v: ValueRef<'_>) -> Self {
+  /// How many bytes that value counts for, against the limits. It is the size of what is kept, and
+  /// so is known before there is memory for it.
+  pub(crate) fn len_of(v: ValueRef<'_>) -> usize {
     match v {
-      ValueRef::Bool(v) => Self::Bool(v),
-      // no room for it ends the process, as it does for the text and the bytes below
-      ValueRef::Number(v) => match NumberBuf::try_from(v) {
-        Ok(v) => Self::Number(v),
-        Err(OutOfMemory) => handle_alloc_error(Layout::new::<NumberBuf>()),
-      },
-      ValueRef::Float(v) => Self::Float(v),
-      ValueRef::Text(v) => match Utf8Bytes::try_copy_from_str(v) {
-        Ok(v) => Self::Text(v),
-        Err(_) => Self::LongText(v.into()),
-      },
-      ValueRef::Bytes(v) => match Bytes::try_copy_from_slice(v) {
-        Ok(v) => Self::Bytes(v),
-        Err(_) => Self::LongBytes(v.into()),
-      },
-      ValueRef::Time(v) => Self::Time(v),
+      ValueRef::Bool(_) => 1,
+      ValueRef::Number(v) => v.len(),
+      ValueRef::Float(_) => 8,
+      ValueRef::Text(v) => v.len(),
+      ValueRef::Bytes(v) => v.len(),
+      ValueRef::Time(_) => 16,
     }
+  }
+
+  /// That value, kept.
+  pub(crate) fn keep(v: ValueRef<'_>) -> Result<Self, OutOfMemory> {
+    Ok(match v {
+      ValueRef::Bool(v) => Self::Bool(v),
+      ValueRef::Number(v) => Self::Number(NumberBuf::try_from(v)?),
+      ValueRef::Float(v) => Self::Float(v),
+      ValueRef::Text(v) => Self::Text(Utf8BytesMut::try_copy_from_str(v).map_err(|_| OutOfMemory)?),
+      ValueRef::Bytes(v) => Self::Bytes(BytesMut::try_copy_from_slice(v).map_err(|_| OutOfMemory)?),
+      ValueRef::Time(v) => Self::Time(v),
+    })
+  }
+
+  /// The same once more. `clone` ends the process where there is no room.
+  pub(crate) fn copy(&self) -> Result<Self, OutOfMemory> {
+    Self::keep(self.get())
   }
 }
 

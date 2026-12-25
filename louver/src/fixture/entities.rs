@@ -1,5 +1,6 @@
 //! Entities written by hand: between them, one of each shape that a member or a relation can have.
 use crate::{enums::*, guard::*, ops, path::*, *};
+use core::marker::PhantomData;
 use std::{boxed::Box, format, string::String, vec::Vec};
 
 /// A small source of numbers that is the same in every run.
@@ -420,6 +421,66 @@ members!(Deep: Anywhere {
   1 N n: i64 => i64, Never;
 } []);
 
+// It holds itself, once and in a collection. Its relations start seven and eight steps away.
+members!(Nest: Anywhere {
+  0 INNER inner: Option<Box<Nest>> => Whole<Nest>, Maybe;
+  1 N n: i64 => i64, Never;
+  2 ALL all: Vec<Nest> => List<Whole<Nest>>, Never;
+} [Nest::NEAR, Nest::FAR]);
+
+impl Nest {
+  const THREE: Path<Nest, Whole<Nest>, Maybe> = Nest::INNER.then(Nest::INNER).then(Nest::INNER);
+  const SIX: Path<Nest, Whole<Nest>, Maybe> = Nest::THREE.then(Nest::THREE);
+  pub(crate) const NEAR: Link<Nest, Label, Many> =
+    Link::join(0, "near", &[pair(Nest::SIX.then(Nest::N), Label::ID)]);
+  pub(crate) const FAR: Link<Nest, Label, Many> = Link::join(
+    1,
+    "far",
+    &[pair(Nest::SIX.then(Nest::INNER).then(Nest::N), Label::ID)],
+  );
+}
+
+/// A composite with one in it, and a number that follows from that one.
+pub(crate) struct Around<T>(PhantomData<fn() -> T>);
+
+impl<T> Around<T> {
+  pub(crate) const MARK: Path<Self, i64> = Path::new(1);
+}
+
+impl<T: 'static> Row for Around<T> {
+  type Entity = Self;
+
+  fn cell(&self, _: u16) -> Cell<'_> {
+    Cell::Null
+  }
+
+  fn each(&self, _: u16, _: &mut dyn FnMut(Cell<'_>) -> bool) -> Option<bool> {
+    None
+  }
+}
+
+impl<T: Composite> Members for Around<T> {
+  type Guarding = Inside<Viewer>;
+  const PARTS: Parts = Parts::new(
+    "Around",
+    &[
+      Path::<Self, Whole<T>>::new(0).named("of"),
+      Self::MARK.named("mark").with_derived(&[0]),
+    ],
+    &[],
+  );
+}
+
+impl<T: Composite> Composite for Around<T> {
+  type Ops = ops::Opaque;
+}
+
+type Four<T> = Around<Around<Around<Around<T>>>>;
+type Fifteen<T> = Four<Four<Four<Around<Around<Around<T>>>>>>;
+
+/// So many of them, one in the other.
+pub(crate) type SixtyThree<T> = Fifteen<Fifteen<Fifteen<Fifteen<Around<Around<Around<T>>>>>>>;
+
 macro_rules! composites {
   ($($T:ident $ops:ident)*) => { $(impl Composite for $T {
     type Ops = ops::$ops;
@@ -428,7 +489,7 @@ macro_rules! composites {
 
 composites!(IssueKey Ordered Tie Equal Place Equal Batch Opaque Shift Equal Price Equal);
 
-composites!(Span Equal Deep Equal);
+composites!(Span Equal Deep Equal Nest Opaque);
 
 // Its own key names its user, so it is the user's only one. `pass` may be null, and names one row.
 members!(Desk: NeedsGuard<Viewer> {
