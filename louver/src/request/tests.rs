@@ -254,6 +254,45 @@ fn rows_are_asked_for_by_the_members_of_their_keys() {
   assert!(none.get(0).is_none());
 }
 
+/// All that a request holds, a key and a token by their values. Of its condition it is the shape.
+fn held<E, A: Allocator + Clone>(r: &Request<E, A>) -> String {
+  let r = match &r.asked {
+    Ok(r) => r,
+    Err(why) => return format!("{why:?}"),
+  };
+  let keys = r.keys.as_ref().map(|keys| {
+    let values = (0..keys.len()).map(|i| keys.get(i).unwrap().map(text).collect());
+    (keys.members(), values.collect::<Vec<Vec<_>>>())
+  });
+  let tokens = [&r.after, &r.before].map(|token| token.as_deref());
+  let with: Vec<_> = r.with.iter().map(|member| member.at).collect();
+  format!("{:?}", (&r.filter, keys, &r.order, r.take, tokens, with))
+}
+
+/// `&Global` is another memory by its type, so that all of it is kept anew.
+#[test]
+fn a_copy_in_another_memory_is_the_same_request() {
+  let name = Issue::PROJECT.then(Project::NAME);
+  let whole = Request::<Issue>::by_ids(&[(1, 2), (3, 4)])
+    .filter(Issue::NO.eq(1))
+    .order([Issue::TITLE.desc().nulls_first(), Issue::NO.asc()])
+    .with(name)
+    .take(Take::last(5).after("the row above").before("the row below"));
+  let said = held(&whole);
+  for part in [
+    r#"[["1", "2"], ["3", "4"]]"#,
+    r#"[Some("the row above"), Some("the row below")]"#,
+  ] {
+    assert!(said.contains(part), "{said}");
+  }
+  let refused = Request::list().filter(Issue::NO.is_in(0..));
+  for r in [whole, refused, Request::list()] {
+    let said = held(&r);
+    assert_eq!(held(&r.copy_in(&Global)), said);
+    assert_eq!(held(&r.clone()), said);
+  }
+}
+
 /// A key of too few parts would take some of the next one's.
 #[test]
 fn a_row_that_is_not_as_its_type_says_names_no_rows() {
