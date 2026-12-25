@@ -92,6 +92,66 @@ unsafe impl Allocator for Metered {
   }
 }
 
+/// Memory that is taken once, as a program does at its start. Each request gets the next piece of
+/// it, and all of it goes back when the arena does.
+#[derive(Debug, View)]
+#[view(view = none, skip(get))]
+pub struct Arena {
+  /// It has bytes that nobody wrote yet.
+  block: NonNull<[u8]>,
+  /// How many of its bytes are given away, or passed over.
+  #[view(get(type = usize, fn = Cell::get))]
+  used: Cell<usize>,
+}
+
+impl Arena {
+  /// It panics where the system has not so many bytes.
+  pub fn new(bytes: usize) -> Self {
+    Self {
+      block: System
+        .allocate(Self::layout(bytes))
+        .expect("bytes of the system"),
+      used: Cell::new(0),
+    }
+  }
+
+  fn layout(bytes: usize) -> Layout {
+    Layout::array::<u8>(bytes).expect("no block is larger")
+  }
+}
+
+impl Drop for Arena {
+  fn drop(&mut self) {
+    // SAFETY: `new` got the block for this layout, and whatever lies in it borrows the arena
+    #[allow(unsafe_code)]
+    unsafe {
+      System.deallocate(self.block.cast(), Self::layout(self.block.len()))
+    }
+  }
+}
+
+// SAFETY: a piece begins behind all that were given before, inside the block or at its end, as the
+// layout is aligned. The block stays where it is when the arena moves, and until it is dropped.
+#[allow(unsafe_code)]
+unsafe impl Allocator for Arena {
+  fn allocate(&self, layout: Layout) -> Result<NonNull<[u8]>, AllocError> {
+    let used = self.used.get();
+    // SAFETY: `used` is at most the length of the block
+    let free = unsafe { self.block.cast::<u8>().add(used) };
+    let from = used.checked_add(free.align_offset(layout.align()));
+    let to = from.and_then(|from| from.checked_add(layout.size()));
+    let (Some(from), Some(to)) = (from, to.filter(|to| *to <= self.block.len())) else {
+      return Err(AllocError);
+    };
+    self.used.set(to);
+    // SAFETY: `from` is at most `to`, and that at most the length of the block
+    let piece = unsafe { self.block.cast::<u8>().add(from) };
+    Ok(NonNull::slice_from_raw_parts(piece, layout.size()))
+  }
+
+  unsafe fn deallocate(&self, _: NonNull<u8>, _: Layout) {}
+}
+
 /// The program's heap, as a test wants it: `#[global_allocator] static HEAP: Heap = Heap;`. What
 /// one thread asks of it can be metered. All else is the system's.
 #[derive(Debug)]
@@ -146,6 +206,17 @@ unsafe impl GlobalAlloc for Heap {
   }
 }
 
+/// What `make` gives while the program's heap, which is [`Heap`], grants nothing, in words. It may
+/// not even ask it.
+pub fn beside_the_heap<T: Debug>(make: impl FnOnce() -> T) -> String {
+  let none = Metered::granting(0);
+  let made = Heap::metered(&none, make);
+  let said = format!("{made:?}");
+  Heap::metered(&none, || drop(made));
+  assert_eq!(none.asked(), 0, "{said}");
+  said
+}
+
 /// [`whole_or_out_of_memory`] for what is made on the program's heap, which is [`Heap`]. What
 /// `make` takes in has to lie elsewhere.
 pub fn whole_or_out_of_heap<T: Debug>(make: impl Fn() -> T) -> usize {
@@ -161,7 +232,8 @@ pub fn whole_or_out_of_heap<T: Debug>(make: impl Fn() -> T) -> usize {
 /// the memory ran out, and then nothing of it is held any more.
 ///
 /// It is made once where nothing is refused, and then with every request refused in turn: all from
-/// that one on, that one alone, and all above a size. Gives how many requests there were.
+/// that one on, that one alone, and all above a size. Under Miri, where it takes seconds to make a
+/// thing, it is every seventh. Gives how many requests there were.
 pub fn whole_or_out_of_memory(make: impl Fn(&Metered) -> String) -> usize {
   let out = |said: &str| said.contains("OutOfMemory") || said.contains("no memory was left");
   let made = |memory: &Metered| {
@@ -188,7 +260,8 @@ pub fn whole_or_out_of_memory(make: impl Fn(&Metered) -> String) -> usize {
     }
     memory.refused() > 0
   };
-  for n in 0..all.asked() {
+  let step = if cfg!(miri) { 7 } else { 1 };
+  for n in (0..all.asked()).step_by(step) {
     assert!(tried(&Metered::granting(n)) && tried(&Metered::without(n)));
   }
   let mut most = 0;
