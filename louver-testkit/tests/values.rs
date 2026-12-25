@@ -336,6 +336,32 @@ fn a_short_operand_is_kept_without_a_heap() {
 }
 
 #[test]
+fn a_needle_that_is_too_long_is_not_copied() {
+  let title = Path::<(), String>::new(0);
+  let cap = Limit::OperandBytes.cap() as usize;
+  let asked = |n: usize| {
+    let needle = "a".repeat(n);
+    let of = title.ascii_ci();
+    let mut out = [const { None }; 6];
+    let n = blocks(|| {
+      out = [
+        title.starts_with(&needle),
+        title.ends_with(&needle),
+        title.contains(&needle),
+        of.starts_with(&needle),
+        of.ends_with(&needle),
+        of.contains(&needle),
+      ]
+      .map(Some)
+    });
+    (n, out.map(|f| format!("{f:?}")))
+  };
+  assert!(asked(cap).0 >= 6);
+  let too_long = "Some([too many bytes in an operand])";
+  assert_eq!(asked(cap + 1), (0, [too_long; 6].map(String::from)));
+}
+
+#[test]
 fn a_small_stack_is_enough_for_the_largest_scale() {
   let n = std::thread::Builder::new()
     .stack_size(1 << 20)

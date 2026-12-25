@@ -1,6 +1,32 @@
-//! The closed words: plain, `Copy`, and without a heap.
+//! The closed words, the limits and the rule for names: plain, `Copy`, and without a heap.
 use core::fmt;
 use vitrina::View;
+
+#[cfg(test)]
+mod tests;
+
+/// The most steps of a path, whatever they pass: composites, a collection, relations.
+pub const MAX_STEPS: usize = 8;
+
+/// The most parts of a key.
+pub const MAX_KEY_PARTS: usize = 8;
+
+/// The most pairs of a relation: the parts of a key, and one for a tag.
+pub const MAX_PAIRS: usize = MAX_KEY_PARTS + 1;
+
+/// Whether a text can be a name: it is not empty and has no control character, since a name goes
+/// into messages, tokens and snapshots.
+pub const fn is_name(name: &str) -> bool {
+  let (b, mut i) = (name.as_bytes(), 0);
+  while i < b.len() {
+    // U+0000 to U+001F and U+007F are one byte; U+0080 to U+009F are `C2`, then `80` to `9F`
+    if b[i] < 0x20 || b[i] == 0x7f || (b[i] == 0xc2 && i + 1 < b.len() && b[i + 1] < 0xa0) {
+      return false;
+    }
+    i += 1
+  }
+  !b.is_empty()
+}
 
 /// What a member may be asked. It decides the input a member takes, and never a name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, View)]

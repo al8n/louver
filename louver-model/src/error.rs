@@ -1,4 +1,5 @@
 //! What a model or an option got wrong.
+use crate::{MAX_KEY_PARTS, MAX_STEPS};
 use core::fmt;
 use std::string::String;
 use vitrina::View;
@@ -179,7 +180,10 @@ impl fmt::Display for ModelError {
         "`{d}`: its sort counts {said} parts of a key, and its key has {has}"
       ),
       Self::KeySize(KeySizeError { definition: d, has }) => {
-        write!(f, "`{d}`: a key has 1 to 8 parts, and this one has {has}")
+        write!(
+          f,
+          "`{d}`: a key has 1 to {MAX_KEY_PARTS} parts, and this one has {has}"
+        )
       }
       Self::Misplaced(MisplacedError {
         definition: d,
@@ -252,7 +256,7 @@ impl fmt::Display for ModelError {
         path,
       }) => write!(
         f,
-        "`{d}`: no client can sort by `{path}`: such a path has 2 to 8 steps, and starts at a composite or at a relation to one"
+        "`{d}`: no client can sort by `{path}`: such a path has 2 to {MAX_STEPS} steps, and starts at a composite or at a relation to one"
       ),
       Self::NoFilter(NoFilterError {
         definition: d,
