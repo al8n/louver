@@ -49,7 +49,7 @@ impl<A: Allocator> Operand<A> {
   {
     Ok(match v {
       ValueRef::Bool(v) => Self::Bool(v),
-      ValueRef::Number(v) => Self::Number(NumberBuf::keep_in(v, alloc.clone())?),
+      ValueRef::Number(v) => Self::Number(NumberBuf::copy_in(v, alloc.clone())?),
       ValueRef::Float(v) => Self::Float(v),
       ValueRef::Text(v) => {
         Self::Text(Utf8BytesMut::try_copy_from_str_in(v, alloc.clone()).map_err(|_| OutOfMemory)?)

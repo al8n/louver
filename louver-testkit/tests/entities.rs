@@ -154,7 +154,7 @@ held!(rows Place Tie Shift Deep Loose);
 macro_rules! row {
   ($T:ty: $($n:literal $f:ident)*) => {
     impl Row for $T {
-      type Entity = Self;
+      type Of = Self;
 
       fn cell(&self, member: u16) -> Cell<'_> {
         match member {
@@ -616,7 +616,7 @@ impl<T: Scalar<Value = T> + 'static> Versioned<T> {
 }
 
 impl<T: Scalar<Value = T> + 'static> Row for Versioned<T> {
-  type Entity = Self;
+  type Of = Self;
 
   fn cell(&self, member: u16) -> Cell<'_> {
     match member {
@@ -658,7 +658,7 @@ impl Holder {
 }
 
 impl Row for Holder {
-  type Entity = Self;
+  type Of = Self;
 
   fn cell(&self, member: u16) -> Cell<'_> {
     match (member, self) {
@@ -881,7 +881,7 @@ macro_rules! says {
       pub const TAGS: Path<Said, List<i64>> = Path::new(3);
       pub const SAME: Link<Said, Said, Many> = Link::join(0, "same", &[pair(ID, ID)]);
       impl Row for Said {
-        type Entity = Self;
+        type Of = Self;
 
         fn cell(&self, member: u16) -> Cell<'_> {
           match member {

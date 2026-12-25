@@ -11,7 +11,7 @@
 
 use louver::{enums::*, guard::*, ops, path::*, plan::Context, *};
 use louver_testkit::memory::{
-  Heap, Metered, whole_or_out_of_heap as whole, whole_or_out_of_memory,
+  Heap, Metered, beside_the_heap as beside, whole_or_out_of_heap as whole, whole_or_out_of_memory,
 };
 use std::{
   alloc::{Allocator, Global},
@@ -213,7 +213,7 @@ fn cell<K: Scalar>(v: &K::Value) -> Cell<'_> {
 }
 
 impl Row for Shift {
-  type Entity = Self;
+  type Of = Self;
 
   fn cell(&self, member: u16) -> Cell<'_> {
     match (member, &self.end) {
@@ -230,7 +230,7 @@ impl Row for Shift {
 }
 
 impl Row for Span {
-  type Entity = Self;
+  type Of = Self;
 
   fn cell(&self, _: u16) -> Cell<'_> {
     Cell::Null
@@ -242,7 +242,7 @@ impl Row for Span {
 }
 
 impl Row for Project {
-  type Entity = Self;
+  type Of = Self;
 
   fn cell(&self, member: u16) -> Cell<'_> {
     match member {
@@ -257,7 +257,7 @@ impl Row for Project {
 }
 
 impl Row for Seat {
-  type Entity = Self;
+  type Of = Self;
 
   fn cell(&self, member: u16) -> Cell<'_> {
     match member {
@@ -274,7 +274,7 @@ impl Row for Seat {
 }
 
 impl Row for Sprint {
-  type Entity = Self;
+  type Of = Self;
 
   fn cell(&self, member: u16) -> Cell<'_> {
     match member {
@@ -290,7 +290,7 @@ impl Row for Sprint {
 }
 
 impl Row for Issue {
-  type Entity = Self;
+  type Of = Self;
 
   fn cell(&self, member: u16) -> Cell<'_> {
     match member {
@@ -699,16 +699,6 @@ fn a_request_is_whole_or_out_of_memory() {
     whole(|| Request::targets(Seat::SAME, &seats)),
   ];
   assert!(asked.iter().all(|n| *n > 0), "{asked:?}");
-}
-
-/// What `make` gives while the heap grants nothing, in words.
-fn beside<T: Debug>(make: impl FnOnce() -> T) -> String {
-  let none = Metered::granting(0);
-  let made = Heap::metered(&none, make);
-  let said = format!("{made:?}");
-  Heap::metered(&none, || drop(made));
-  assert_eq!(none.asked(), 0, "{said}");
-  said
 }
 
 /// `there` asks in a caller's memory for what `here` asks for on the heap. It is copied from there

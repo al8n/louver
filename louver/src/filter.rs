@@ -937,15 +937,44 @@ pub trait Ranged: Composite {
 
 type PointOf<C> = <<C as Ranged>::Point as Scalar>::Value;
 
-type End<R, C, N, A> = Path<R, <C as Ranged>::Point, <N as NullState>::Or<Never>, A>;
-
 impl<R: Members, C: Ranged, N: NullState, A: Allocator + Clone> Path<R, Whole<C>, N, A> {
   /// They share an instant.
   pub fn overlaps(self, with: Range<PointOf<C>>) -> Filter<R, A>
   where
     C::Guarding: ReachedFrom<R::Guarding>,
   {
-    self.stretch(&with, |start, end, a, b, instant| {
+    self.overlapping::<C, C::Point>(&with)
+  }
+
+  /// It has all of that range in it.
+  pub fn encloses(self, other: Range<PointOf<C>>) -> Filter<R, A>
+  where
+    C::Guarding: ReachedFrom<R::Guarding>,
+  {
+    self.enclosing::<C, C::Point>(&other)
+  }
+
+  /// That range has all of it.
+  pub fn enclosed_by(self, other: Range<PointOf<C>>) -> Filter<R, A>
+  where
+    C::Guarding: ReachedFrom<R::Guarding>,
+  {
+    self.enclosed::<C, C::Point>(&other)
+  }
+}
+
+/// An end of a stretch, whose operands are values of `P`.
+type End<R, P, N, A> = Path<R, P, <N as NullState>::Or<Never>, A>;
+
+/// The operators on a stretch `C` that stands at this path, by ends that are values of `P`: of its
+/// own points, or only borrowed.
+impl<R: Members, S, N: NullState, A: Allocator + Clone> Path<R, S, N, A> {
+  /// They share an instant.
+  pub(crate) fn overlapping<C: Ranged, P: Scalar>(self, with: &Range<P::Value>) -> Filter<R, A>
+  where
+    C::Guarding: ReachedFrom<R::Guarding>,
+  {
+    self.stretch::<C, P>(with, |start, end, a, b, instant| {
       let last = if instant {
         Bound::Included(b)
       } else {
@@ -958,11 +987,11 @@ impl<R: Members, C: Ranged, N: NullState, A: Allocator + Clone> Path<R, Whole<C>
   }
 
   /// It has all of that range in it.
-  pub fn encloses(self, other: Range<PointOf<C>>) -> Filter<R, A>
+  pub(crate) fn enclosing<C: Ranged, P: Scalar>(self, other: &Range<P::Value>) -> Filter<R, A>
   where
     C::Guarding: ReachedFrom<R::Guarding>,
   {
-    self.stretch(&other, |start, end, a, b, instant| {
+    self.stretch::<C, P>(other, |start, end, a, b, instant| {
       let begins = start.clone().lies(Bound::Unbounded, Bound::Included(a));
       if instant {
         let at = start.lies(Bound::Included(a), Bound::Unbounded);
@@ -974,11 +1003,11 @@ impl<R: Members, C: Ranged, N: NullState, A: Allocator + Clone> Path<R, Whole<C>
   }
 
   /// That range has all of it.
-  pub fn enclosed_by(self, other: Range<PointOf<C>>) -> Filter<R, A>
+  pub(crate) fn enclosed<C: Ranged, P: Scalar>(self, other: &Range<P::Value>) -> Filter<R, A>
   where
     C::Guarding: ReachedFrom<R::Guarding>,
   {
-    self.stretch(&other, |start, end, a, b, instant| {
+    self.stretch::<C, P>(other, |start, end, a, b, instant| {
       let last = if instant {
         Bound::Unbounded
       } else {
@@ -992,17 +1021,17 @@ impl<R: Members, C: Ranged, N: NullState, A: Allocator + Clone> Path<R, Whole<C>
 
   /// `f` has both members, both ends of the operand, and whether that is an instant. An operand that
   /// ends before it starts becomes a range on the start, for whoever checks the filter to refuse.
-  fn stretch(
+  fn stretch<C: Ranged, P: Scalar>(
     self,
-    of: &Range<PointOf<C>>,
-    f: impl FnOnce(End<R, C, N, A>, End<R, C, N, A>, &PointOf<C>, &PointOf<C>, bool) -> Filter<R, A>,
+    of: &Range<P::Value>,
+    f: impl FnOnce(End<R, P, N, A>, End<R, P, N, A>, &P::Value, &P::Value, bool) -> Filter<R, A>,
   ) -> Filter<R, A>
   where
     C::Guarding: ReachedFrom<R::Guarding>,
   {
     let edge = |to: Steps| Path::over_in(self.at().then(to), self.clone().into_alloc());
     let (start, end) = (edge(C::START.at()), edge(C::END.at()));
-    let [a, b]: [ValueRef<'_>; 2] = [&of.start, &of.end].map(|v| C::Point::lower(v).into());
+    let [a, b]: [ValueRef<'_>; 2] = [&of.start, &of.end].map(|v| P::lower(v).into());
     match a.partial_cmp(&b) {
       Some(Ordering::Less) => f(start, end, &of.start, &of.end, false),
       Some(Ordering::Equal) => f(start, end, &of.start, &of.end, true),

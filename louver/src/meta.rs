@@ -1,6 +1,7 @@
 //! What a type says of itself: its members and relations, its key, and whose guard its rows need.
 use crate::{
   Cell, EnumMeta, Filter, Holds, KindName, Length, OpSet, Row, Unstorable, ValueRef,
+  borrowed::Borrowed,
   enums::NO_NAME,
   filter::RawFilter,
   guard::{Anywhere, Inside, NeedsGuard, OfRows, OfWhole, ReachedFrom, Ready},
@@ -583,7 +584,7 @@ const fn rows<T: Entity>(guard: Option<GuardFn>) -> Standing {
 }
 
 /// A type with members: an entity or a composite.
-pub trait Members: Row<Entity = Self> + Sized + 'static {
+pub trait Members: Row<Of = Self> + Sized + 'static {
   /// Its one guard word: [`Ready`] or [`NeedsGuard`] of an entity, [`Anywhere`] or [`Inside`] of a
   /// composite.
   type Guarding: Stands<Self>;
@@ -723,6 +724,7 @@ impl<C: Composite> Shape for Whole<C> {
   type About = C;
   type Null = Never;
   type Guarding = C::Guarding;
+  type Borrowed<'t, V: ?Sized + 't> = Borrowed<'t, Self, V>;
   const FACTS: Facts = Facts::whole(<C::Ops as OpsOnWhole>::SET, Meta::of::<C>);
 }
 

@@ -83,7 +83,7 @@ fn cell<K: Scalar>(v: &K::Value) -> Cell<'_> {
 }
 
 impl Row for Place {
-  type Entity = Self;
+  type Of = Self;
 
   fn cell(&self, member: u16) -> Cell<'_> {
     match member {
@@ -98,7 +98,7 @@ impl Row for Place {
 }
 
 impl Row for Project {
-  type Entity = Self;
+  type Of = Self;
 
   fn cell(&self, member: u16) -> Cell<'_> {
     match member {
@@ -114,7 +114,7 @@ impl Row for Project {
 }
 
 impl Row for Issue {
-  type Entity = Self;
+  type Of = Self;
 
   fn cell(&self, member: u16) -> Cell<'_> {
     match member {

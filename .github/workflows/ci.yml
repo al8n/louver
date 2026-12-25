@@ -40,6 +40,11 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install "$FLOOR" --profile minimal --component clippy
       - run: cargo "+$FLOOR" clippy --workspace --all-targets --all-features
+      # louver's own code, without its tests, calls nothing that asks the heap by itself.
+      - run: cargo "+$FLOOR" clippy -p louver --no-deps --lib --all-features
+        if: ${{ !cancelled() }}
+        env:
+          CLIPPY_CONF_DIR: ci/heap
 
   test:
     if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
@@ -136,6 +141,22 @@ jobs:
       - run: rustup toolchain install "$FLOOR" --profile minimal
       - run: sqlite3 --version
       - run: cargo test -p louver-testkit --no-fail-fast -- --ignored --nocapture
+
+  # A program whose memory is a caller's arena, by the interpreter that sees a read of what nobody
+  # wrote and a pointer that leaves its block.
+  miri:
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: nightly
+      RUSTFLAGS: ""
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install nightly --allow-downgrade --profile minimal --component miri,rust-src
+      - run: cargo miri test -p louver-testkit --test arena
 
   tree:
     if: github.event_name == 'push' || github.event.pull_request.head.repo.fork

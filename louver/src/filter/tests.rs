@@ -25,6 +25,23 @@ fn why<E>(f: &Filter<E>) -> Option<Over> {
   f.raw.0.as_ref().err().copied()
 }
 
+/// Both have the same nodes, and operands of the same values, which `Debug` does not say.
+#[track_caller]
+fn alike<E>(one: &Filter<E>, other: &Filter<E>) {
+  let (one, other) = (made(one), made(other));
+  assert_eq!(format!("{one:?}"), format!("{other:?}"));
+  assert_eq!(one.bytes, other.bytes);
+  let operands = |f: &Made| -> Vec<_> {
+    let given = f.operands.iter().map(|v| match v {
+      Given::Value(v) => (Some(v.clone()), None),
+      Given::Unstorable(v) => (None, Some((v.of, v.number))),
+      Given::Null | Given::Inside => (None, None),
+    });
+    given.collect()
+  };
+  assert_eq!(operands(one), operands(other))
+}
+
 /// `and` over three values: the least, where false is less than unknown, and unknown than true.
 fn both(a: Option<bool>, b: Option<bool>) -> Option<bool> {
   match (a, b) {
@@ -517,6 +534,101 @@ fn a_whole_composite_is_compared_member_by_member() {
   assert!(rows.answers[2] >= 50);
 }
 
+/// A scalar may borrow its own values. One without a stored form stays one.
+impl Borrows<State> for State {
+  fn lower_borrowed(v: &State) -> &str {
+    Self::lower(v)
+  }
+
+  fn storable_borrowed(v: &State) -> Result<(), Unstorable> {
+    Self::storable(v)
+  }
+}
+
+impl Borrows<i64> for i64 {
+  fn lower_borrowed(v: &i64) -> Number<'_> {
+    Self::lower(v)
+  }
+
+  fn storable_borrowed(_: &i64) -> Result<(), Unstorable> {
+    Ok(())
+  }
+}
+
+/// A place that is only borrowed, by a row of another type.
+struct Lent<'a>(&'a Place);
+
+impl Row for Lent<'_> {
+  type Of = Place;
+
+  fn cell(&self, member: u16) -> Cell<'_> {
+    Row::cell(self.0, member)
+  }
+
+  fn each(&self, member: u16, f: &mut dyn FnMut(Cell<'_>) -> bool) -> Option<bool> {
+    Row::each(self.0, member, f)
+  }
+}
+
+/// What is kept of a borrowed operand is what is kept of the value that it stands for.
+#[test]
+fn a_borrowed_operand_is_kept_as_what_it_stands_for() {
+  let (title, tags, filed) = (Issue::TITLE, Issue::TAGS, Issue::FILED);
+  let texts = [
+    "a text that is longer than what lies in the handle of one",
+    "b",
+  ];
+  let (long, own) = (texts[0], texts.map(String::from));
+  // a short one: where nothing can be shared, packvec's text holds no other
+  let packed = packvec::Utf8Bytes::copy_from_str("b");
+  alike(&title.borrowed().eq(long), &title.eq(long.into()));
+  alike(&title.borrowed().eq(&long), &title.eq(long.into()));
+  alike(&title.borrowed().eq(&own[0]), &title.eq(long.into()));
+  alike(&title.borrowed().eq(&packed), &title.eq("b".into()));
+  alike(&title.borrowed().is_in(texts), &title.is_in(own.clone()));
+  alike(&title.borrowed().not_in(&own), &title.not_in(own.clone()));
+  alike(&title.borrowed().lt(long), &title.lt(long.into()));
+  let range = "a".into()..long.into();
+  alike(
+    &title.borrowed().in_range("a"..long),
+    &title.in_range(range),
+  );
+  let folded = title.borrowed().ascii_ci().ne(long);
+  alike(&folded, &title.ascii_ci().ne(long.into()));
+  // through a collection
+  alike(&tags.borrowed().has(long), &tags.has(long.into()));
+  alike(&tags.borrowed().has_all(texts), &tags.has_all(own.clone()));
+  alike(
+    &tags.borrowed().within_set(&own),
+    &tags.within_set(own.clone()),
+  );
+  // one of them has no stored form
+  let states = [State::Other(7), State::Done];
+  let borrowed = Issue::STATE.borrowed().is_in(&states);
+  alike(&borrowed, &Issue::STATE.is_in(states.clone()));
+  // composites, some with nulls inside
+  for place in Dice(5).of::<Place>(20) {
+    let (own, places) = (place.clone(), [place.clone(), Place::default()]);
+    alike(&filed.borrowed().eq(&place), &filed.eq(own.clone()));
+    alike(&filed.borrowed().ne(&Lent(&place)), &filed.ne(own.clone()));
+    alike(
+      &filed.borrowed().differs_from(&place),
+      &filed.differs_from(own),
+    );
+    alike(
+      &filed.borrowed().not_in(&places),
+      &filed.not_in(places.clone()),
+    )
+  }
+  // a stretch, an instant, and one that ends before it starts
+  let (shift, lent) = (Issue::SHIFT, Issue::SHIFT.borrowed());
+  for (a, b) in [(2, 5), (3, 3), (5, 2)] {
+    alike(&lent.overlaps(&a..&b), &shift.overlaps(a..b));
+    alike(&lent.encloses(&a..&b), &shift.encloses(a..b));
+    alike(&lent.enclosed_by(&a..&b), &shift.enclosed_by(a..b))
+  }
+}
+
 #[test]
 fn a_collection_is_asked_through_its_elements() {
   let (ids, id) = (Issue::LABEL_IDS, Issue::LABEL_IDS.item());
@@ -853,20 +965,9 @@ fn a_copy_in_another_memory_is_the_same_filter() {
     f.copy_in(&Global).copy_in(Global)
   }
 
+  #[track_caller]
   fn same<E>(f: Filter<E>) {
-    let copy = there_and_back(&f);
-    let (one, other) = (made(&f), made(&copy));
-    assert_eq!(format!("{one:?}"), format!("{other:?}"));
-    assert_eq!(one.bytes, other.bytes);
-    let operands = |f: &Made| -> Vec<_> {
-      let given = f.operands.iter().map(|v| match v {
-        Given::Value(v) => (Some(v.clone()), None),
-        Given::Unstorable(v) => (None, Some((v.of, v.number))),
-        Given::Null | Given::Inside => (None, None),
-      });
-      given.collect()
-    };
-    assert_eq!(operands(one), operands(other));
+    alike(&f, &there_and_back(&f))
   }
   let place = |state| Place {
     city: Some("a city that is longer than thirty bytes".into()),

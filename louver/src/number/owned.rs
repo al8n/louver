@@ -105,9 +105,9 @@ impl<A: Allocator> NumberBuf<A> {
     Ok(Self { be, scale })
   }
 
-  /// That number, kept in the caller's memory. One of 30 bytes that is lent in at most four limbs
-  /// takes none of it.
-  pub fn keep_in(n: Number<'_>, alloc: A) -> Result<Self, OutOfMemory>
+  /// A copy of that number in the caller's memory. One of 30 bytes that is lent in at most four
+  /// limbs takes none of it.
+  pub fn copy_in(n: Number<'_>, alloc: A) -> Result<Self, OutOfMemory>
   where
     A: Clone,
   {
@@ -141,7 +141,7 @@ impl TryFrom<Number<'_>> for NumberBuf {
   type Error = OutOfMemory;
 
   fn try_from(n: Number<'_>) -> Result<Self, OutOfMemory> {
-    Self::keep_in(n, Global)
+    Self::copy_in(n, Global)
   }
 }
 
@@ -230,7 +230,7 @@ impl Number<'_> {
     holds: Holds,
     alloc: A,
   ) -> Result<Fit<NumberBuf<A>>, OutOfMemory> {
-    let keep = |n: Number<'_>| NumberBuf::keep_in(n, alloc.clone());
+    let keep = |n: Number<'_>| NumberBuf::copy_in(n, alloc.clone());
     let Some(bits) = holds.bits() else {
       return Ok(Fit::Exact(keep(*self)?));
     };

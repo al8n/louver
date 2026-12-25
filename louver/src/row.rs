@@ -24,7 +24,7 @@ pub enum Cell<'a> {
 /// only borrows. Each names the one type that has the metadata.
 pub trait Row {
   /// Whose metadata say which number is which member. A type without a parameter names itself.
-  type Entity
+  type Of
   where
     Self: Sized;
 

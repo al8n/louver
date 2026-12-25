@@ -22,6 +22,35 @@ fn memory_refuses_what_it_is_told_to() {
 }
 
 #[test]
+fn an_arena_gives_the_next_piece_until_its_end() {
+  let arena = Arena::new(64);
+  let (mut bytes, mut words) = (Vec::new_in(&arena), Vec::new_in(&arena));
+  // three bytes, and then what cannot begin right behind them
+  bytes.try_reserve_exact(3).unwrap();
+  words.try_reserve_exact(3).unwrap();
+  bytes.extend([1u8; 3]);
+  words.extend([2u64; 3]);
+  let used = arena.used();
+  assert!((3 + 24..=3 + 7 + 24).contains(&used), "{used}");
+  assert_eq!(words.as_ptr().align_offset(8), 0);
+  assert!(words.try_reserve_exact(4).is_err() && arena.used() == used);
+  assert_eq!(
+    (bytes.as_slice(), words.as_slice()),
+    (&[1; 3][..], &[2; 3][..])
+  );
+  let rest = arena.allocate(Layout::array::<u8>(64 - used).unwrap());
+  assert!(rest.is_ok() && arena.used() == 64);
+  assert!(arena.allocate(Layout::new::<u8>()).is_err());
+  assert!(arena.allocate(Layout::new::<()>()).is_ok())
+}
+
+#[test]
+#[should_panic = "left: 1"]
+fn whoever_asks_the_heap_is_not_beside_it() {
+  beside_the_heap(|| Vec::<u8>::new().try_reserve(1).is_ok());
+}
+
+#[test]
 fn a_refusal_has_to_be_heard() {
   let heard = |memory: &Metered| match three(memory) {
     [true, true, true] => "made".into(),

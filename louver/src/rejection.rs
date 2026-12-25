@@ -100,6 +100,7 @@ pub enum Rejection {
     field: FieldPath,
   },
   /// A null where a value is needed.
+  #[variant(view(new(const, vis = pub(crate)), get(const)))]
   Null {
     /// The member or the relation.
     field: FieldPath,
