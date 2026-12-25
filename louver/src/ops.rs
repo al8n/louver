@@ -121,3 +121,23 @@ on! {
   [] Bytes: false false false;
   [] Time: false false false;
 }
+
+/// Operators that exist on a composite as a whole: none, equality, or an order too.
+#[diagnostic::on_unimplemented(
+  message = "these operators do not exist on a composite",
+  note = "it says `ops::Opaque`, `ops::Equal` or `ops::Ordered`"
+)]
+pub trait OpsOnWhole: Sealed {
+  /// The set, for whoever reads it when the program runs.
+  const SET: OpSet;
+}
+
+impl<const E: bool, const O: bool> OpsOnWhole for Ops<E, O, false, false, false> {
+  const SET: OpSet = OpSet {
+    eq: E,
+    ord: O,
+    text: false,
+    bits: false,
+    regex: false,
+  };
+}
