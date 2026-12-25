@@ -76,6 +76,9 @@ impl fmt::Display for Quant {
 pub enum Subject {
   /// A member of the row at hand, or of the element. No step: the element itself.
   Member(Steps),
+  /// In a seek, the key at that place of the order. It may lie beyond a reference, and then the row
+  /// at hand has no value of it.
+  Key(u8),
   /// Inside a [`Quant::Count`], how many they are.
   Count,
 }

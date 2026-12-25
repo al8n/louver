@@ -46,6 +46,8 @@ pub use shape::{Compared, Item, List, ListKind, ListOf, Nullable, Set, SetOf, Sh
 pub use value::{BadKind, BadValue, Nanos, Unstorable, ValueRef};
 
 #[cfg(any(feature = "std", feature = "alloc"))]
+mod backend;
+#[cfg(any(feature = "std", feature = "alloc"))]
 mod field;
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod filter;
@@ -57,10 +59,22 @@ mod meta;
 mod op;
 #[cfg(any(feature = "std", feature = "alloc"))]
 mod operand;
+#[cfg(any(feature = "std", feature = "alloc"))]
+#[doc(hidden)]
+pub mod plan;
+#[cfg(any(feature = "std", feature = "alloc"))]
+mod policy;
+#[cfg(any(feature = "std", feature = "alloc"))]
+mod reach;
+#[cfg(any(feature = "std", feature = "alloc"))]
+mod rejection;
+#[cfg(any(feature = "std", feature = "alloc"))]
+mod request;
 
 #[cfg(any(feature = "std", feature = "alloc"))]
 #[cfg_attr(docsrs, doc(cfg(any(feature = "std", feature = "alloc"))))]
 pub use {
+  backend::{Answer, Profile, Projection, Reason, Seal, SealError},
   codec::Blob,
   field::FieldPath,
   filter::{AsciiCi, Count, Filter, Ranged},
@@ -68,6 +82,16 @@ pub use {
   meta::{Composite, Entity, Guarded, KeyPaths, MemberMeta, Members, Meta, MetaFn, Parts, Whole},
   number::{BadNumber, Fit, NumberBuf},
   op::{Op, Quant},
+  policy::{CursorUse, FieldRef, InsideUse, Policy, TestUse, Use, Verdict},
+  rejection::{
+    Ask, LimitRejection, NeedsRowsRejection, NoGuardRejection, NoLargestRejection, NotOneRejection,
+    NotThisEntityRejection, NotYetRejection, NullPlaceRejection, NullRejection,
+    NullUnderNotRejection, OperandRejection, OtherContextRejection, PagingRejection,
+    PatternRejection, RefusedRejection, Rejection, ReversedRangeRejection, TokenFault,
+    TooLongRejection, UnansweredRejection, UndeclaredBitsRejection, UnfoldedRejection,
+    UnknownRejection, UnsaidNullsRejection, UnstorableRejection,
+  },
+  request::{RawSortKey, Request, SortKey, Take, Wanted},
 };
 
 mod sealed {
