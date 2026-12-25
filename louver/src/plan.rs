@@ -13,7 +13,7 @@ use core::{
 };
 use louver_model::NullPlace;
 use std::{
-  alloc::{Layout, handle_alloc_error},
+  alloc::{Allocator, Global, Layout, handle_alloc_error},
   boxed::Box,
   vec::Vec,
 };
@@ -209,17 +209,24 @@ impl fmt::Debug for By {
   }
 }
 
-/// A value of the application's own type.
-pub struct Context(Box<dyn Kept>);
+/// A value of the application's own type, in the query's memory.
+pub struct Context<A: Allocator = Global>(Box<dyn Kept<A>, A>);
 
 impl Context {
   /// Keeps it.
   pub fn new<T: Clone + Send + Sync + 'static>(v: T) -> Result<Self, OutOfMemory> {
-    // a list of one gives its block to a box: `Box::new` ends the process where no memory is left
-    let mut one = Vec::new();
+    Self::new_in(v, Global)
+  }
+}
+
+impl<A: Allocator> Context<A> {
+  /// Keeps it in that memory.
+  pub fn new_in<T: Clone + Send + Sync + 'static>(v: T, alloc: A) -> Result<Self, OutOfMemory> {
+    // a list of one gives its block to a box: `Box::new_in` ends the process where there is no room
+    let mut one = Vec::new_in(alloc);
     one.room(1)?;
     one.push(v);
-    let one: Box<[T; 1]> = one.into_boxed_slice().try_into().map_err(|_| OutOfMemory)?;
+    let one: Box<[T; 1], A> = one.into_boxed_slice().try_into().map_err(|_| OutOfMemory)?;
     Ok(Self(one))
   }
 
@@ -227,31 +234,37 @@ impl Context {
   pub fn get(&self) -> &dyn Any {
     self.0.get()
   }
+
+  /// The same value once more, in that memory.
+  pub fn copy_in(&self, alloc: A) -> Result<Self, OutOfMemory> {
+    self.0.again(alloc)
+  }
 }
 
 /// Where there is no room for the copy, the process ends: it has no other way to say so.
-impl Clone for Context {
+impl<A: Allocator + Clone> Clone for Context<A> {
   fn clone(&self) -> Self {
-    match self.0.again() {
+    let alloc = Box::allocator(&self.0).clone();
+    match self.copy_in(alloc) {
       Ok(v) => v,
       Err(OutOfMemory) => handle_alloc_error(Layout::for_value(&*self.0)),
     }
   }
 }
 
-trait Kept: Send + Sync {
+trait Kept<A: Allocator>: Send + Sync {
   fn get(&self) -> &dyn Any;
 
-  fn again(&self) -> Result<Context, OutOfMemory>;
+  fn again(&self, alloc: A) -> Result<Context<A>, OutOfMemory>;
 }
 
-impl<T: Clone + Send + Sync + 'static> Kept for [T; 1] {
+impl<T: Clone + Send + Sync + 'static, A: Allocator> Kept<A> for [T; 1] {
   fn get(&self) -> &dyn Any {
     &self[0]
   }
 
-  fn again(&self) -> Result<Context, OutOfMemory> {
-    Context::new(self[0].clone())
+  fn again(&self, alloc: A) -> Result<Context<A>, OutOfMemory> {
+    Context::new_in(self[0].clone(), alloc)
   }
 }
 
