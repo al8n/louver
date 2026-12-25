@@ -18,12 +18,16 @@ impl fmt::Display for OutOfMemory {
 impl core::error::Error for OutOfMemory {}
 
 /// Growing a list can fail, and never ends the process.
-pub(crate) trait Room<T> {
+pub(crate) trait Room<T>: Sized {
   /// Puts one more behind the last.
   fn give(&mut self, v: T) -> Result<(), OutOfMemory>;
 
   /// Makes room for so many more, and for no others.
   fn room(&mut self, more: usize) -> Result<(), OutOfMemory>;
+
+  /// Puts all of another list behind the last. The larger of the two takes in the other, so a list
+  /// that grows at its front asks for no new memory at each step.
+  fn join(&mut self, behind: Self) -> Result<(), OutOfMemory>;
 }
 
 impl<T, A: Allocator> Room<T> for Vec<T, A> {
@@ -38,4 +42,31 @@ impl<T, A: Allocator> Room<T> for Vec<T, A> {
   fn room(&mut self, more: usize) -> Result<(), OutOfMemory> {
     self.try_reserve_exact(more).map_err(|_| OutOfMemory)
   }
+
+  fn join(&mut self, mut behind: Self) -> Result<(), OutOfMemory> {
+    let len = self.len();
+    if behind.capacity() > self.capacity() {
+      behind.try_reserve(len).map_err(|_| OutOfMemory)?;
+      behind.append(self);
+      behind.rotate_right(len);
+      *self = behind
+    } else {
+      self.try_reserve(behind.len()).map_err(|_| OutOfMemory)?;
+      self.append(&mut behind)
+    }
+    Ok(())
+  }
+}
+
+/// A list of what `copy` makes of each, and so of as many.
+pub(crate) fn copied<T>(
+  of: &[T],
+  copy: impl Fn(&T) -> Result<T, OutOfMemory>,
+) -> Result<Vec<T>, OutOfMemory> {
+  let mut out = Vec::new();
+  out.room(of.len())?;
+  for v in of {
+    out.push(copy(v)?)
+  }
+  Ok(out)
 }

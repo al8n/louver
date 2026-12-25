@@ -288,6 +288,31 @@ fn an_instant_is_fitted_to_the_unit_of_its_column() {
   );
 }
 
+/// What is held against a limit is what is kept later.
+#[test]
+fn a_number_is_measured_as_it_is_kept() {
+  let (mut rng, mut seen) = (Rng(29), 0);
+  let mut check = |d: &Dec| {
+    stored_as(d, &mut |how, n| {
+      let kept = NumberBuf::try_from(n).unwrap();
+      assert_eq!(n.len(), kept.be.len(), "{} as {how}", d.text());
+      seen += 1
+    })
+  };
+  // around each place where one byte more is needed
+  for bits in (1..=257).step_by(8).chain([64, 65, 128, 256]) {
+    let (lo, hi) = Dec::ends(true, bits);
+    for end in [lo, hi] {
+      check(&end);
+      check(&end.up())
+    }
+  }
+  for _ in 0..2000 {
+    check(&rng.dec(80, 3))
+  }
+  assert!(seen > 5_000, "{seen}");
+}
+
 #[test]
 fn a_text_is_read_as_it_is_written() {
   let read = |t: &str| {

@@ -1,8 +1,9 @@
 //! Conditions: what a caller says of an entity's rows, or of the elements of a collection.
 use crate::{
-  Cell, Limit, Row, Scalar, ValueRef,
+  Cell, Limit, OutOfMemory, Row, Scalar, ValueRef,
   guard::ReachedFrom,
   link::{Link, ToMany, ToOne},
+  memory::{Room, copied},
   meta::{Composite, Members, Meta, Whole, leaves},
   op::{Op, Quant, Subject},
   operand::Operand,
@@ -16,7 +17,8 @@ use core::{
   marker::PhantomData,
   ops::{Bound, Not, Range},
 };
-use std::{string::String, vec, vec::Vec};
+use packvec::Utf8BytesMut;
+use std::vec::Vec;
 use vitrina::View;
 
 #[cfg(test)]
@@ -28,7 +30,7 @@ pub(crate) type Edges = (Bound<()>, Bound<()>);
 /// What is said, in one flat list: each node stands after the nodes inside it, and `len` counts
 /// those. So a filter is dropped, cloned and joined to another by loops, at any depth.
 #[vitrina::variants(suffix = Said, view(view = none, skip(get)))]
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub(crate) enum Said {
   /// Every one of the nodes inside. None: it holds for every row.
   All { len: u32 },
@@ -52,7 +54,6 @@ pub(crate) enum Said {
 
 /// What a test compares with.
 #[vitrina::variants(suffix = Given, view(view = none, skip(get)))]
-#[derive(Clone)]
 pub(crate) enum Given {
   Value(Operand),
   /// In a whole composite: this member is null.
@@ -68,28 +69,194 @@ pub(crate) enum Given {
   },
 }
 
-/// A filter without its entity. One that passes a hard cap holds the limit and nothing else, for
-/// whoever checks it: trusted code meets no panic and no filter that was cut.
-#[derive(Clone, Default)]
-pub struct RawFilter {
+impl Given {
+  fn copy(&self) -> Result<Self, OutOfMemory> {
+    Ok(match self {
+      Self::Value(v) => Self::Value(v.copy()?),
+      Self::Null => Self::Null,
+      Self::Inside => Self::Inside,
+      Self::Unstorable(v) => Self::Unstorable(UnstorableGiven {
+        of: v.of,
+        number: v.number,
+      }),
+    })
+  }
+}
+
+/// Why something was not made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Over {
+  /// It would pass a hard cap.
+  Limit(Limit),
+  /// No memory was left for it.
+  Memory,
+}
+
+impl From<OutOfMemory> for Over {
+  fn from(_: OutOfMemory) -> Self {
+    Self::Memory
+  }
+}
+
+impl Over {
+  /// Of two reasons a limit is said: it is passed whatever memory there is.
+  fn or(self, other: Self) -> Self {
+    match self {
+      Self::Limit(_) => self,
+      Self::Memory => other,
+    }
+  }
+}
+
+/// It is asked before the memory for what it may forbid.
+pub(crate) fn cap(n: usize, limit: Limit) -> Result<(), Over> {
+  if n > limit.cap() as usize {
+    Err(Over::Limit(limit))
+  } else {
+    Ok(())
+  }
+}
+
+/// A filter without its entity, or why it was not made: then nothing of it is left, for whoever
+/// checks it. Trusted code meets no panic, and no filter that was cut.
+pub struct RawFilter(Result<Made, Over>);
+
+/// A filter that was made. It has a node at least, for every row is an [`All`](Said::All) of none:
+/// a list without one is no filter, and never every row.
+pub(crate) struct Made {
   nodes: Vec<Said>,
   operands: Vec<Given>,
   bytes: usize,
-  over: Option<Limit>,
 }
 
 const _: () = assert!(size_of::<Said>() <= 40, "a filter is a list of these");
 
-impl RawFilter {
-  fn one(node: Said) -> Self {
-    Self {
-      nodes: vec![node],
-      ..Self::default()
+impl Made {
+  /// Closed by that node, which stands behind all the others.
+  fn closed(mut self, last: Said) -> Result<Self, Over> {
+    cap(self.nodes.len() + 1, Limit::Nodes)?;
+    self.nodes.give(last)?;
+    Ok(self)
+  }
+
+  /// The same once more.
+  pub(crate) fn copy(&self) -> Result<Self, OutOfMemory> {
+    Ok(Self {
+      nodes: copied(&self.nodes, |node| Ok(*node))?,
+      operands: copied(&self.operands, Given::copy)?,
+      bytes: self.bytes,
+    })
+  }
+
+  /// This and that.
+  pub(crate) fn and(self, more: Self) -> Result<Self, Over> {
+    RawFilter::group([self, more].map(|f| RawFilter(Ok(f))), false).0
+  }
+
+  /// Puts in an operand of so many bytes. It is made once they are allowed.
+  fn put(
+    &mut self,
+    len: usize,
+    make: impl FnOnce() -> Result<Given, OutOfMemory>,
+  ) -> Result<(), Over> {
+    cap(len, Limit::OperandBytes)?;
+    cap(self.bytes + len, Limit::Bytes)?;
+    cap(self.operands.len() + 1, Limit::Operands)?;
+    self.operands.give(make()?)?;
+    self.bytes += len;
+    Ok(())
+  }
+
+  fn keep(&mut self, v: ValueRef<'_>, folded: bool) -> Result<(), Over> {
+    let len = Operand::len_of(v);
+    if let ValueRef::Number(_) = v {
+      cap(len, Limit::NumberBytes)?
+    }
+    self.put(len, || {
+      let mut v = Operand::keep(v)?;
+      if folded && let Operand::Text(v) = &mut v {
+        v.as_mut_str().make_ascii_lowercase()
+      }
+      Ok(Given::Value(v))
+    })
+  }
+
+  fn give<S: Compared>(&mut self, v: &S::Operand, folded: bool) -> Result<(), Over> {
+    if let Some(e) = S::without_form(v) {
+      let (of, number) = (e.of(), Some(e.number()));
+      return self.put(0, || Ok(Given::Unstorable(UnstorableGiven { of, number })));
+    }
+    match (S::as_cell(v), S::FACTS.inside()) {
+      (Cell::Value(v), _) => self.keep(v, folded),
+      (Cell::Row(row), Some(of)) => self.give_whole(of(), row),
+      _ => self.put(0, || Ok(Given::Null)),
     }
   }
 
-  fn test(on: Subject, op: Op) -> Self {
-    Self::one(Said::Test(TestSaid {
+  fn give_whole(&mut self, of: &'static Meta, whole: &dyn Row) -> Result<(), Over> {
+    let mut given = Ok(());
+    let fits = leaves(of, Steps::NONE, &mut |at, m| {
+      let v = Cell::Row(whole).at(at);
+      if given.is_ok() {
+        given = match v {
+          Cell::Value(v) => match m.lacks_form(v) {
+            None => self.keep(v, false),
+            Some(of) => self.put(0, || {
+              Ok(Given::Unstorable(UnstorableGiven { of, number: None }))
+            }),
+          },
+          Cell::Row(_) => self.put(0, || Ok(Given::Inside)),
+          Cell::Null | Cell::List => self.put(0, || Ok(Given::Null)),
+        }
+      }
+      given.is_ok() && matches!(v, Cell::Row(_))
+    });
+    if !fits {
+      return Err(Over::Limit(Limit::Steps));
+    }
+    given
+  }
+
+  /// Adds the nodes of another; those of a group of this sort stand for the group.
+  fn take(&mut self, more: RawFilter, any: bool) -> Result<(), Over> {
+    let mut more = more.0?;
+    more.nodes.pop_if(|last| match last {
+      Said::Any(_) => any,
+      Said::All(_) => !any,
+      _ => false,
+    });
+    let (before, bytes) = (self.operands.len(), self.bytes + more.bytes);
+    cap(self.nodes.len() + more.nodes.len(), Limit::Nodes)?;
+    cap(before + more.operands.len(), Limit::Operands)?;
+    cap(bytes, Limit::Bytes)?;
+    if before > 0 {
+      for node in &mut more.nodes {
+        if let Said::Test(test) = node {
+          test.first += before as u32
+        }
+      }
+    }
+    self.nodes.join(more.nodes)?;
+    self.operands.join(more.operands)?;
+    self.bytes = bytes;
+    Ok(())
+  }
+}
+
+/// Where there is no room for the copy, the copy says so.
+impl Clone for RawFilter {
+  fn clone(&self) -> Self {
+    Self(match &self.0 {
+      Ok(made) => made.copy().map_err(Over::from),
+      Err(over) => Err(*over),
+    })
+  }
+}
+
+impl TestSaid {
+  /// Neither negated nor folded, and without an operand.
+  const fn new(on: Subject, op: Op) -> Self {
+    Self {
       on,
       op,
       negated: false,
@@ -97,77 +264,54 @@ impl RawFilter {
       edges: (Bound::Unbounded, Bound::Unbounded),
       first: 0,
       count: 0,
+    }
+  }
+}
+
+impl RawFilter {
+  /// The filter, or why it was not made. There is no other way to what it says.
+  pub(crate) fn into_made(self) -> Result<Made, Over> {
+    self.0
+  }
+
+  /// `f` gathers all but the last node, and gives that one.
+  fn made(f: impl FnOnce(&mut Made) -> Result<Said, Over>) -> Self {
+    let mut out = Made {
+      nodes: Vec::new(),
+      operands: Vec::new(),
+      bytes: 0,
+    };
+    let last = f(&mut out);
+    Self(last.and_then(|last| out.closed(last)))
+  }
+
+  /// Closed by a node that has all the others inside.
+  fn closed(self, head: impl FnOnce(u32) -> Said) -> Self {
+    Self(self.0.and_then(|made| {
+      let len = made.nodes.len() as u32;
+      made.closed(head(len))
     }))
   }
 
-  /// It is too large.
-  fn exceed(&mut self, limit: Limit) {
-    *self = Self {
-      over: Some(limit),
-      ..Self::default()
-    }
+  /// `f` gathers the operands.
+  fn test(test: TestSaid, f: impl FnOnce(&mut Made) -> Result<(), Over>) -> Self {
+    Self::made(|out| {
+      f(out)?;
+      let count = out.operands.len() as u32;
+      Ok(Said::Test(TestSaid { count, ..test }))
+    })
   }
 
-  fn cap(&mut self, n: usize, limit: Limit) {
-    if self.over.is_none() && n > limit.cap() as usize {
-      self.exceed(limit)
-    }
+  fn null(on: Subject, negated: bool) -> Self {
+    let test = TestSaid::new(on, Op::Null);
+    Self::test(TestSaid { negated, ..test }, |_| Ok(()))
   }
 
-  /// One operand more for a filter that is one test.
-  fn push(&mut self, v: Given) {
-    if let Given::Value(v) = &v {
-      let limit = if matches!(v, Operand::Number(_)) {
-        Limit::NumberBytes
-      } else {
-        Limit::OperandBytes
-      };
-      let len = v.len();
-      self.bytes += len;
-      self.cap(len, limit);
-      self.cap(self.bytes, Limit::Bytes)
-    }
-    if let Some(Said::Test(test)) = self.nodes.last_mut() {
-      test.count += 1;
-      self.operands.push(v);
-      self.cap(self.operands.len(), Limit::Operands)
-    }
-  }
-
-  fn give<S: Compared>(&mut self, v: &S::Operand, folded: bool) {
-    if let Some(e) = S::without_form(v) {
-      return self.push(Given::Unstorable(UnstorableGiven {
-        of: e.of(),
-        number: Some(e.number()),
-      }));
-    }
-    match (S::as_cell(v), S::FACTS.inside()) {
-      (Cell::Value(ValueRef::Text(v)), _) if folded => {
-        self.push(Given::Value(ValueRef::Text(&v.to_ascii_lowercase()).into()))
-      }
-      (Cell::Value(v), _) => self.push(Given::Value(v.into())),
-      (Cell::Row(row), Some(of)) => self.give_whole(of(), row),
-      _ => self.push(Given::Null),
-    }
-  }
-
-  fn give_whole(&mut self, of: &'static Meta, whole: &dyn Row) {
-    let deep = !leaves(of, Steps::NONE, &mut |at, m| {
-      let stands = match Cell::Row(whole).at(at) {
-        Cell::Value(v) => match m.lacks_form(v) {
-          None => Given::Value(v.into()),
-          Some(of) => Given::Unstorable(UnstorableGiven { of, number: None }),
-        },
-        Cell::Row(_) => Given::Inside,
-        Cell::Null | Cell::List => Given::Null,
-      };
-      let inside = matches!(stands, Given::Inside);
-      self.push(stands);
-      inside && self.over.is_none()
-    });
-    if deep {
-      self.exceed(Limit::Steps)
-    }
+  fn bits<K: Scalar>(on: Subject, op: Op, mask: &K::Value, negated: bool) -> Self {
+    let test = TestSaid::new(on, op);
+    Self::test(TestSaid { negated, ..test }, |out| {
+      out.give::<K>(mask, false)
+    })
   }
 
   fn list<S: Compared>(
@@ -176,133 +320,112 @@ impl RawFilter {
     folded: bool,
     negated: bool,
   ) -> Self {
-    let mut out = Self::test(on, Op::In).signed(negated, folded);
-    for (n, v) in of.into_iter().enumerate() {
-      out.give::<S>(&v, folded);
-      out.cap(n + 1, Limit::Items);
-      if out.over.is_some() {
-        break;
+    let of = of.into_iter();
+    let test = TestSaid {
+      negated,
+      folded,
+      ..TestSaid::new(on, Op::In)
+    };
+    Self::test(test, |out| {
+      let least = of.size_hint().0;
+      cap(least, Limit::Items)?;
+      // a single one is measured before anything is asked for
+      if least > 1 {
+        out.operands.room(least)?
       }
-    }
-    out
+      for (v, n) in of.zip(1..) {
+        cap(n, Limit::Items)?;
+        out.give::<S>(&v, folded)?
+      }
+      Ok(())
+    })
   }
 
   fn range<K: Scalar>(on: Subject, low: Bound<&K::Value>, high: Bound<&K::Value>) -> Self {
-    let mut out = Self::test(on, Op::Range).between(low.map(|_| ()), high.map(|_| ()));
-    for v in [low, high] {
-      if let Bound::Included(v) | Bound::Excluded(v) = v {
-        out.give::<K>(v, false)
-      }
-    }
-    out
-  }
-
-  fn text(on: Subject, op: Op, needle: &str, folded: bool) -> Self {
-    // it is measured before it is folded or copied: whoever asks says how long it is
-    let mut out = Self::default();
-    out.cap(needle.len(), Limit::OperandBytes);
-    if out.over.is_some() {
-      return out;
-    }
-    out = Self::test(on, op).signed(false, folded);
-    let needle = if folded {
-      needle.to_ascii_lowercase()
-    } else {
-      needle.into()
+    let test = TestSaid {
+      edges: (low.map(|_| ()), high.map(|_| ())),
+      ..TestSaid::new(on, Op::Range)
     };
-    if let Op::Range = op {
-      let next = after(&needle);
-      let high = next
-        .as_ref()
-        .map_or(Bound::Unbounded, |_| Bound::Excluded(()));
-      out = out.between(Bound::Included(()), high);
-      out.push(Given::Value(ValueRef::Text(&needle).into()));
-      if let Some(next) = next {
-        out.push(Given::Value(ValueRef::Text(&next).into()))
+    Self::test(test, |out| {
+      for v in [low, high] {
+        if let Bound::Included(v) | Bound::Excluded(v) = v {
+          out.give::<K>(v, false)?
+        }
       }
-    } else {
-      out.push(Given::Value(ValueRef::Text(&needle).into()))
-    }
-    out
+      Ok(())
+    })
   }
 
-  fn signed(mut self, not: bool, fold: bool) -> Self {
-    if let Some(Said::Test(test)) = self.nodes.last_mut() {
-      (test.negated, test.folded) = (not, fold)
-    }
-    self
+  /// The texts that begin with `p`: from that on, up to the first after all of them.
+  fn starts(on: Subject, p: &str, folded: bool) -> Self {
+    let next = after(p, folded);
+    let high = next.map_or(Bound::Unbounded, |_| Bound::Excluded(()));
+    let test = TestSaid {
+      folded,
+      edges: (Bound::Included(()), high),
+      ..TestSaid::new(on, Op::Range)
+    };
+    Self::test(test, |out| {
+      let len = next.map_or(0, |(same, next)| same.len() + next.len_utf8());
+      cap(len, Limit::OperandBytes)?;
+      out.keep(ValueRef::Text(p), folded)?;
+      let Some((same, next)) = next else {
+        return Ok(());
+      };
+      out.put(len, || {
+        let mut end = Utf8BytesMut::try_with_capacity(len).map_err(|_| OutOfMemory)?;
+        end.push_str(same);
+        if folded {
+          end.as_mut_str().make_ascii_lowercase()
+        }
+        // the letter after `@` is `A`, and is not folded
+        end.push(next);
+        Ok(Given::Value(Operand::Text(end)))
+      })
+    })
   }
 
-  fn between(mut self, low: Bound<()>, high: Bound<()>) -> Self {
-    if let Some(Said::Test(test)) = self.nodes.last_mut() {
-      test.edges = (low, high)
-    }
-    self
-  }
-
-  /// Adds the nodes of another; those of a group of this sort stand for the group.
-  fn take(&mut self, mut more: Self, any: bool) {
-    if let Some(limit) = self.over.or(more.over) {
-      return self.exceed(limit);
-    }
-    if matches!(
-      (more.nodes.last(), any),
-      (Some(Said::Any(_)), true) | (Some(Said::All(_)), false)
-    ) {
-      more.nodes.pop();
-    }
-    if self.nodes.is_empty() {
-      // the first one keeps its own storage, so a chain of `and` costs no copy of what was said
-      return *self = more;
-    }
-    let by = self.operands.len() as u32;
-    self.nodes.extend(more.nodes.into_iter().map(|mut n| {
-      if let Said::Test(test) = &mut n {
-        test.first += by
-      }
-      n
-    }));
-    self.operands.append(&mut more.operands);
-    self.bytes += more.bytes;
-    self.cap(self.nodes.len(), Limit::Nodes);
-    self.cap(self.operands.len(), Limit::Operands);
-    self.cap(self.bytes, Limit::Bytes)
-  }
-
-  /// Closes it by a node that has all the others inside.
-  fn closed(mut self, head: impl FnOnce(u32) -> Said) -> Self {
-    if self.over.is_none() {
-      self.nodes.push(head(self.nodes.len() as u32));
-      self.cap(self.nodes.len(), Limit::Nodes)
-    }
-    self
+  /// A text that stands in a value, or at its end.
+  fn text(on: Subject, op: Op, needle: &str, folded: bool) -> Self {
+    let test = TestSaid::new(on, op);
+    Self::test(TestSaid { folded, ..test }, |out| {
+      out.keep(ValueRef::Text(needle), folded)
+    })
   }
 
   fn group(of: impl IntoIterator<Item = Self>, any: bool) -> Self {
-    let (mut of, mut out) = (of.into_iter(), Self::default());
-    match (of.next(), of.next()) {
+    let mut of = of.into_iter();
+    let (first, second) = match (of.next(), of.next()) {
       (Some(one), None) => return one,
-      (first, second) => {
-        for f in first.into_iter().chain(second).chain(of) {
-          out.take(f, any);
-          if out.over.is_some() {
-            return out;
-          }
+      two => two,
+    };
+    let mut of = first.into_iter().chain(second).chain(of);
+    Self::made(|out| {
+      match of.try_for_each(|f| out.take(f, any)) {
+        // another may hold a limit, and of two reasons that one is said. So the word does not
+        // follow from the order of the filters. The cap on nodes ends the search
+        Err(Over::Memory) => {
+          let rest = of.take(Limit::Nodes.cap() as usize);
+          let whys = rest.filter_map(|f| f.0.err());
+          return Err(whys.fold(Over::Memory, Over::or));
         }
+        done => done?,
       }
-    }
-    out.closed(|len| {
-      if any {
+      let len = out.nodes.len() as u32;
+      Ok(if any {
         Said::Any(AnySaid { len })
       } else {
         Said::All(AllSaid { len })
-      }
+      })
     })
   }
 
   fn not(mut self) -> Self {
-    if let Some(Said::Not(_)) = self.nodes.last() {
-      self.nodes.pop();
+    let twice = self.0.as_mut().is_ok_and(|made| {
+      let last = made.nodes.pop_if(|last| matches!(last, Said::Not(_)));
+      last.is_some()
+    });
+    if twice {
       return self;
     }
     self.closed(|len| Said::Not(NotSaid { len }))
@@ -311,20 +434,30 @@ impl RawFilter {
   fn through(self, at: Steps, by: Quant) -> Self {
     self.closed(|len| Said::Through(ThroughSaid { at, by, len }))
   }
+
+  /// There is a visible row.
+  fn found(at: Steps) -> Self {
+    let by = Quant::Found;
+    Self::made(|_| Ok(Said::Through(ThroughSaid { at, by, len: 0 })))
+  }
 }
 
-/// The first text after all those that begin with `p`. `None`: there is none.
-fn after(p: &str) -> Option<String> {
+/// The first text after all those that begin with `p`: so much of it, and then that letter. `None`:
+/// there is none.
+fn after(p: &str, folded: bool) -> Option<(&str, char)> {
   let mut chars = p.chars();
   while let Some(last) = chars.next_back() {
+    let last = if folded {
+      last.to_ascii_lowercase()
+    } else {
+      last
+    };
     let next = match last {
       char::MAX => continue,
       '\u{D7FF}' => '\u{E000}',
       _ => char::from_u32(last as u32 + 1)?,
     };
-    let mut out = String::from(chars.as_str());
-    out.push(next);
-    return Some(out);
+    return Some((chars.as_str(), next));
   }
   None
 }
@@ -332,9 +465,16 @@ fn after(p: &str) -> Option<String> {
 /// It shows what is asked, and no operand: one may be a secret.
 impl fmt::Debug for RawFilter {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-    if let Some(limit) = self.over {
-      return write!(f, "[too many {limit}]");
+    match &self.0 {
+      Ok(made) => made.fmt(f),
+      Err(Over::Limit(limit)) => write!(f, "[too many {limit}]"),
+      Err(Over::Memory) => f.write_str("[no memory was left]"),
     }
+  }
+}
+
+impl fmt::Debug for Made {
+  fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     let mut out = f.debug_list();
     for n in &self.nodes {
       match n {
@@ -408,6 +548,9 @@ impl fmt::Debug for Given {
 
 /// A condition on `E`: an entity's rows, or a collection's elements. Every row it is asked of
 /// passes it, fails it, or has a null where it needs a value, and does neither.
+///
+/// Where no memory is left for it, the filter says so to whoever checks it, and holds nothing else.
+/// No operator ends the process, nor does `clone`, and none returns a `Result`.
 #[derive(View)]
 #[view(view = none, skip(get))]
 pub struct Filter<E> {
@@ -526,7 +669,7 @@ impl<R, S, N> Path<R, S, N> {
   where
     N: CanBeNull,
   {
-    RawFilter::test(self.on(), Op::Null).into()
+    RawFilter::null(self.on(), false).into()
   }
 
   /// It is not null.
@@ -534,9 +677,7 @@ impl<R, S, N> Path<R, S, N> {
   where
     N: CanBeNull,
   {
-    RawFilter::test(self.on(), Op::Null)
-      .signed(true, false)
-      .into()
+    RawFilter::null(self.on(), true).into()
   }
 
   /// It is another value, or null.
@@ -620,9 +761,7 @@ impl<R, K: Scalar, N> Path<R, K, N> {
   }
 
   fn bits(self, op: Op, mask: K::Value, not: bool) -> Filter<R> {
-    let mut out = RawFilter::test(self.on(), op).signed(not, false);
-    out.give::<K>(&mask, false);
-    out.into()
+    RawFilter::bits::<K>(self.on(), op, &mask, not).into()
   }
 
   /// It begins with that text.
@@ -630,7 +769,7 @@ impl<R, K: Scalar, N> Path<R, K, N> {
   where
     K::Ops: HasText,
   {
-    RawFilter::text(self.on(), Op::Range, text, false).into()
+    RawFilter::starts(self.on(), text, false).into()
   }
 
   /// It ends with that text.
@@ -698,7 +837,7 @@ impl<R, K: Scalar, N> AsciiCi<R, K, N> {
 
   /// It begins with that text.
   pub fn starts_with(self, text: &str) -> Filter<R> {
-    RawFilter::text(self.0.on(), Op::Range, text, true).into()
+    RawFilter::starts(self.0.on(), text, true).into()
   }
 
   /// It ends with that text.
@@ -953,7 +1092,7 @@ impl<S, T, A> Link<S, T, A> {
   where
     A: ToOne,
   {
-    self.through(RawFilter::default(), Quant::Found)
+    RawFilter::found(self.at()).into()
   }
 
   /// On to a member of the row there. It is null where no visible row is.
