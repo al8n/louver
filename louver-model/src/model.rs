@@ -1,13 +1,14 @@
 //! The model of an entity, a composite and an enum, and what is wrong with one.
 use crate::{
-  CompositeSort, EntitySort, ModelError, NullPlace, Ops, PolicyWord, Sort, Store,
+  CompositeSort, EntitySort, MAX_KEY_PARTS, MAX_PAIRS, MAX_STEPS, ModelError, NullPlace, Ops,
+  PolicyWord, Sort, Store,
   error::{
     DerivedError, EmptyUniqueError, FoldedError, GuardWordError, KeyPartsError, KeySizeError,
     MisplacedError, NameError, NoMemberError, NoNumberError, NoValueError, NullKeyError,
     OneFieldError, PairsError, RepeatedError, SameNumberError, SkippedError, SortPathError,
     TwiceError, UnstoredError,
   },
-  snake,
+  is_name, snake,
 };
 use std::{
   borrow::ToOwned,
@@ -437,7 +438,7 @@ impl Model {
             self.key.len(),
           )));
         }
-        if !(1..=8).contains(&key_parts) {
+        if !(1..=MAX_KEY_PARTS).contains(&self.key.len()) {
           return Err(ModelError::KeySize(KeySizeError::new(
             definition(),
             self.key.len(),
@@ -559,9 +560,9 @@ impl Model {
     }
     for r in &self.relations {
       let (mine, most): (Vec<&String>, usize) = match &r.tie {
-        Tie::Reference(tie) => (tie.by.iter().collect(), 8),
+        Tie::Reference(tie) => (tie.by.iter().collect(), MAX_KEY_PARTS),
         Tie::References(tie) => (vec![&tie.list], 1),
-        Tie::Join(tie) => (tie.on.iter().map(|p| &p.mine).collect(), 9),
+        Tie::Join(tie) => (tie.on.iter().map(|p| &p.mine).collect(), MAX_PAIRS),
         Tie::Back(_) => continue,
       };
       if mine.is_empty() || mine.len() > most {
@@ -578,7 +579,7 @@ impl Model {
       let starts = p.first().is_some_and(|s| {
         known(s).is_some() || self.relations.iter().any(|r| r.name == *s && !r.many())
       });
-      if !starts || !(2..=8).contains(&p.len()) {
+      if !starts || !(2..=MAX_STEPS).contains(&p.len()) {
         return Err(ModelError::SortPath(SortPathError::new(
           definition(),
           p.join("."),
@@ -601,11 +602,6 @@ fn path(module: &str, name: &str) -> String {
   } else {
     format!("{module}::{name}")
   }
-}
-
-/// Not empty, and no control character: a name goes into messages, tokens and snapshots.
-fn is_name(name: &str) -> bool {
-  !name.is_empty() && !name.chars().any(char::is_control)
 }
 
 /// The composite that a shape ends in.
