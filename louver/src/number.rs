@@ -12,6 +12,8 @@ mod tests;
 /// complement.
 ///
 /// `Sync`, since whoever borrows a number may be held across an `.await`.
+///
+/// Its answers do not change while a number borrows it: each is asked more than once.
 pub trait Limbs: Sync {
   /// Whether it is below zero.
   fn negative(&self) -> bool;

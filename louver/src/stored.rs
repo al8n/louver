@@ -61,6 +61,10 @@ pub const fn len(holds: Holds) -> Option<usize> {
 
 /// Writes a number at the start of `out`, and says how many bytes it took. The number has the
 /// type's own scale: `Number::fit` brings it there. On an error `out` is as it was.
+///
+/// A decimal's operand that `fit` places within the bytes and beyond the digits is
+/// [`StoredError::Range`] here as well: no value of the type is written so. It lies above every
+/// cell that can be read, or below them all, by its sign.
 pub fn write(number: Number<'_>, holds: Holds, out: &mut [u8]) -> Result<usize, StoredError> {
   let (bits, digits, scaled) = form(holds).ok_or(StoredError::NoForm)?;
   let n = bits.div_ceil(8) as usize;
