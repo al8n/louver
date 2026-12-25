@@ -8,7 +8,7 @@ mod tests;
 
 /// A value of an enum.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, View)]
-#[view(get(const))]
+#[view(view = copy, get(const))]
 pub struct EnumValue {
   /// Its name.
   name: &'static str,

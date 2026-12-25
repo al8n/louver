@@ -78,7 +78,7 @@ impl Role {
 }
 
 /// The sort of a definition. There is no third: what a schema calls an interface or a union is a composite with a tag.
-#[vitrina::variants(suffix = Sort, view(new(const), get(const)))]
+#[vitrina::variants(suffix = Sort, view(view = copy, new(const), get(const)))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, View)]
 #[view(view = copy)]
 #[non_exhaustive]

@@ -5,6 +5,7 @@ mod tests;
 
 /// What the numbers of a type can be, apart from how they are kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, View)]
+#[view(view = copy)]
 pub struct Holds(
   /// What it says.
   #[view(rename = form, get(by = copy, const))]
@@ -12,7 +13,7 @@ pub struct Holds(
 );
 
 /// The inside of a [`Holds`], for whoever chooses a column.
-#[vitrina::variants(suffix = Form, view(new(const, vis = pub(crate)), get(const, attrs(inline))))]
+#[vitrina::variants(suffix = Form, view(view = copy, new(const, vis = pub(crate)), get(const, attrs(inline))))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, View)]
 #[view(view = copy)]
 #[non_exhaustive]
@@ -155,7 +156,7 @@ impl Holds {
 
 /// How long a type's text or bytes can be, in bytes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, View)]
-#[view(get(const))]
+#[view(view = copy, get(const))]
 pub struct Length {
   /// The longest one.
   most: Option<u32>,

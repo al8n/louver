@@ -39,6 +39,7 @@ impl Limbs for u128 {
 
 /// `coefficient / 10^scale`, borrowed. Two are compared by value: 1.0 is 1.00.
 #[derive(Clone, Copy, View)]
+#[view(view = copy)]
 pub struct Number<'a> {
   #[view(skip(get))]
   repr: Repr<'a>,
