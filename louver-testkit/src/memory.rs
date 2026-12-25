@@ -1,9 +1,10 @@
 //! Memory that can say no, and the law of whatever is made in the memory of a caller.
 
 use std::{
-  alloc::{AllocError, Allocator, Layout, System},
+  alloc::{AllocError, Allocator, GlobalAlloc, Layout, System},
   cell::Cell,
-  ptr::NonNull,
+  fmt::Debug,
+  ptr::{self, NonNull},
 };
 use vitrina::View;
 
@@ -26,7 +27,7 @@ pub struct Metered {
   /// How many of them were refused.
   #[view(get(type = usize, fn = Cell::get))]
   refused: Cell<usize>,
-  /// How many bytes are held.
+  /// How many bytes are held. One that takes back what it did not give wraps around.
   #[view(get(type = usize, fn = Cell::get))]
   held: Cell<usize>,
 }
@@ -80,15 +81,80 @@ unsafe impl Allocator for Metered {
       return Err(AllocError);
     }
     let block = System.allocate(layout)?;
-    self.held.set(self.held.get() + layout.size());
+    self.held.set(self.held.get().wrapping_add(layout.size()));
     Ok(block)
   }
 
   unsafe fn deallocate(&self, block: NonNull<u8>, layout: Layout) {
-    self.held.set(self.held.get() - layout.size());
+    self.held.set(self.held.get().wrapping_sub(layout.size()));
     // SAFETY: the caller gives back a block of `allocate`, with its layout
     unsafe { System.deallocate(block, layout) }
   }
+}
+
+/// The program's heap, as a test wants it: `#[global_allocator] static HEAP: Heap = Heap;`. What
+/// one thread asks of it can be metered. All else is the system's.
+#[derive(Debug)]
+pub struct Heap;
+
+thread_local! {
+  static METER: Cell<Option<NonNull<Metered>>> = const { Cell::new(None) };
+}
+
+impl Heap {
+  /// What `f` gives. All that it asks of the heap on this thread is asked of `memory`.
+  pub fn metered<T>(memory: &Metered, f: impl FnOnce() -> T) -> T {
+    struct Before(Option<NonNull<Metered>>);
+
+    // when `f` panics too
+    impl Drop for Before {
+      fn drop(&mut self) {
+        METER.set(self.0)
+      }
+    }
+
+    let _before = Before(METER.replace(Some(NonNull::from(memory))));
+    f()
+  }
+
+  /// What `f` gives of the memory by which this thread is metered, if it is.
+  fn meter<T>(f: impl FnOnce(&Metered) -> T) -> Option<T> {
+    let memory = METER.get()?;
+    // SAFETY: `metered` borrows it for as long as it stands there
+    #[allow(unsafe_code)]
+    Some(f(unsafe { memory.as_ref() }))
+  }
+}
+
+// SAFETY: every block is the system's, metered or not. So it goes back there from either, with the
+// layout that it was given for. A refusal is a null, and nothing here unwinds.
+#[allow(unsafe_code)]
+unsafe impl GlobalAlloc for Heap {
+  unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+    let block = Self::meter(|memory| match memory.allocate(layout) {
+      Ok(block) => block.as_ptr().cast(),
+      Err(AllocError) => ptr::null_mut(),
+    });
+    // SAFETY: the caller asks for a layout with a size
+    block.unwrap_or_else(|| unsafe { System.alloc(layout) })
+  }
+
+  unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
+    // SAFETY: the caller gives back a block of `alloc`, with its layout
+    Self::meter(|memory| unsafe { memory.deallocate(NonNull::new_unchecked(block), layout) })
+      .unwrap_or_else(|| unsafe { System.dealloc(block, layout) })
+  }
+}
+
+/// [`whole_or_out_of_memory`] for what is made on the program's heap, which is [`Heap`]. What
+/// `make` takes in has to lie elsewhere.
+pub fn whole_or_out_of_heap<T: Debug>(make: impl Fn() -> T) -> usize {
+  whole_or_out_of_memory(|memory| {
+    let made = Heap::metered(memory, &make);
+    let said = format!("{made:?}");
+    Heap::metered(memory, || drop(made));
+    said
+  })
 }
 
 /// Holds what `make` prints against the law: where memory is refused, a thing is whole or says that
