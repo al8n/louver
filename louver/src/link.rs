@@ -241,16 +241,17 @@ impl RawLink {
   ///
   /// Its own word decides. Without one it is restricted where the type that states it is closed, and
   /// where a pair ties a restricted member to an open one: a question beyond the relation would tell
-  /// the restricted one's value. Two restricted sides tell nothing that a client may name.
+  /// the restricted one's value. Two restricted sides tell nothing that a client may name. A member
+  /// that follows from a composite of more than 64 types may be either, and so restricts as well.
   pub fn is_restricted(&self) -> bool {
     let (root, to) = (self.root(), self.to());
     match self.policy {
       PolicyWord::Unsaid => {
-        (self.by)().restricts(PolicyWord::Unsaid)
-          || self
-            .pairs()
-            .iter()
-            .any(|p| root.hides(self.way.then(p.mine)) != to.hides(p.its))
+        let differ = |p: &RawPair| {
+          let sides = root.hides(self.way.then(p.mine)).zip(to.hides(p.its));
+          sides.is_none_or(|(mine, its)| mine != its)
+        };
+        (self.by)().restricts(PolicyWord::Unsaid) || self.pairs().iter().any(differ)
       }
       word => root.restricts(word),
     }
@@ -268,28 +269,40 @@ impl fmt::Debug for RawLink {
 
 impl Meta {
   /// Whether that member is restricted: by its own word, by one on the way to it, or by one of a
-  /// member that it follows from.
-  fn hides(&'static self, at: Steps) -> bool {
+  /// member that it follows from. `None` where one of those cannot be looked through.
+  fn hides(&'static self, at: Steps) -> Option<bool> {
     let mut here = Some(self);
-    at.iter().any(|hop| {
+    for hop in at.iter() {
       let (Some(of), Hop::Member(n)) = (here, hop) else {
-        return false;
+        continue;
       };
       let Some(m) = of.members().get(usize::from(n)) else {
-        return false;
+        continue;
       };
       here = m.inside();
-      of.restricts(m.policy()) || m.derived().iter().any(|from| of.tells(*from))
-    })
+      if of.restricts(m.policy()) {
+        return Some(true);
+      }
+      for from in m.derived() {
+        if of.tells(*from)? {
+          return Some(true);
+        }
+      }
+    }
+    Some(false)
   }
 
   /// Whether whoever knows that member knows something restricted: a composite has each of its own
-  /// members in it.
-  fn tells(&'static self, n: u16) -> bool {
-    self.members().get(usize::from(n)).is_some_and(|m| {
-      let any = |of: &&Self| of.members().iter().any(|m| of.restricts(m.policy()));
-      self.restricts(m.policy()) || m.inside().is_some_and(|of| of.within().iter().any(any))
-    })
+  /// members in it. `None` where they are too many.
+  fn tells(&'static self, n: u16) -> Option<bool> {
+    let Some(m) = self.members().get(usize::from(n)) else {
+      return Some(false);
+    };
+    if self.restricts(m.policy()) {
+      return Some(true);
+    }
+    let any = |of: &'static Self| of.members().iter().any(|m| of.restricts(m.policy()));
+    m.inside().map_or(Some(false), |of| of.any_within(any))
   }
 }
 

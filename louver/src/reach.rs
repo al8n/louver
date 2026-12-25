@@ -1,16 +1,15 @@
 //! A relation as a query passes it.
 use crate::{
-  Cell, FieldPath, ListKind, MemberMeta, Meta, RawLink, Rejection, Steps, field::step, path::Hop,
-  rejection::NotOneRejection,
+  Cell, FieldPath, ListKind, MemberMeta, Meta, RawLink, RawPair, Rejection, Steps, field::step,
+  path::Hop, rejection::NotOneRejection,
 };
-use std::vec::Vec;
 use vitrina::View;
 
 #[cfg(test)]
 mod tests;
 
 /// A relation as a plan passes it: which rows are read, and the members that are compared.
-#[derive(Clone, Debug, View)]
+#[derive(Clone, Copy, Debug, View)]
 #[view(view = none, get(const))]
 pub struct Reach {
   /// The type from whose row it is passed.
@@ -32,12 +31,9 @@ pub struct Reach {
   /// The collection whose elements hold the references, on the side that holds them: this one, or
   /// the far one of a way back.
   list: Option<Steps>,
-  /// The members that hold the reference, from its row, or from the element.
-  #[view(get(const = false))]
-  held: Vec<Steps>,
-  /// The members that it names, in the same order.
-  #[view(get(const = false))]
-  named: Vec<Steps>,
+  /// The way to the members that hold the reference, from its row, or from the element.
+  #[view(skip(get))]
+  rest: Steps,
 }
 
 impl Reach {
@@ -76,33 +72,46 @@ impl Reach {
       }
       here = member.inside().unwrap_or(here)
     }
-    let held = raw.pairs().iter().map(|p| rest.join(p.mine()));
-    Some(Self {
+    // the whole way to each member, from the type and not from the element alone. What a reference
+    // names has no way before it
+    let whole = list.unwrap_or(Steps::NONE);
+    let fits = raw.pairs().iter().all(|p| {
+      let below = rest.join(p.mine());
+      below.and_then(|at| whole.join(at)).is_some()
+    });
+    fits.then_some(Self {
       from,
       prefix,
       raw,
       list,
-      held: held.collect::<Option<_>>()?,
-      named: raw.pairs().iter().map(|p| p.its()).collect(),
+      rest,
     })
+  }
+
+  /// The members that hold the reference, from its row, or from the element.
+  pub fn held(&self) -> impl ExactSizeIterator<Item = Steps> + Clone + use<> {
+    self.side(true).below()
+  }
+
+  /// The members that it names, in the same order.
+  pub fn named(&self) -> impl ExactSizeIterator<Item = Steps> + Clone + use<> {
+    self.side(false).below()
+  }
+
+  fn side(&self, holds: bool) -> Side {
+    Side {
+      list: if holds { self.list } else { None },
+      rest: if holds { self.rest } else { Steps::NONE },
+      pairs: self.raw.pairs(),
+      holds,
+    }
   }
 
   /// The members that are compared, of the row from which it is passed, and of the rows that are
   /// read.
-  pub(crate) fn sides(&self) -> (Side<'_>, Side<'_>) {
-    let held = Side {
-      list: self.list,
-      below: &self.held,
-    };
-    let named = Side {
-      list: None,
-      below: &self.named,
-    };
-    if self.raw.is_back() {
-      (named, held)
-    } else {
-      (held, named)
-    }
+  pub(crate) fn sides(&self) -> (Side, Side) {
+    let back = self.raw.is_back();
+    (self.side(!back), self.side(back))
   }
 }
 
@@ -115,20 +124,35 @@ impl PartialEq for Reach {
 
 /// One side of a relation: the collection whose elements have the members, if one has, and the
 /// members from there on.
-#[derive(View)]
+#[derive(Clone, Copy, View)]
 #[view(view = none)]
-pub(crate) struct Side<'a> {
+pub(crate) struct Side {
   /// The collection.
   list: Option<Steps>,
-  /// The members, from an element of it, or from the row.
-  below: &'a [Steps],
+  #[view(skip(get))]
+  rest: Steps,
+  #[view(skip(get))]
+  pairs: &'static [RawPair],
+  #[view(skip(get))]
+  holds: bool,
 }
 
-impl Side<'_> {
+impl Side {
+  /// The members, from an element of the collection, or from the row.
+  pub(crate) fn below(self) -> impl ExactSizeIterator<Item = Steps> + Clone + use<> {
+    self.pairs.iter().map(move |p| {
+      if self.holds {
+        self.rest.then(p.mine())
+      } else {
+        p.its()
+      }
+    })
+  }
+
   /// The members, each by its whole way from the type.
-  pub(crate) fn members(&self) -> impl Iterator<Item = Steps> + '_ {
+  pub(crate) fn members(self) -> impl ExactSizeIterator<Item = Steps> + Clone + use<> {
     let list = self.list.unwrap_or(Steps::NONE);
-    self.below.iter().map(move |at| list.then(*at))
+    self.below().map(move |at| list.then(at))
   }
 }
 

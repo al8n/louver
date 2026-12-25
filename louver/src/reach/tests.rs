@@ -1,6 +1,6 @@
 use super::*;
 use crate::fixture::entities::*;
-use std::{boxed::Box, format, string::String};
+use std::{boxed::Box, format, string::String, vec, vec::Vec};
 
 #[test]
 fn a_passed_relation_is_known_by_its_place_and_not_by_an_address() {
@@ -28,8 +28,8 @@ fn passed(of: &'static Meta, at: Steps) -> String {
     r.prefix(),
     r.far().name(),
     list.unwrap_or_default(),
-    r.held(),
-    r.named()
+    r.held().collect::<Vec<_>>(),
+    r.named().collect::<Vec<_>>()
   )
 }
 
@@ -78,4 +78,24 @@ fn a_query_passes_a_relation_from_either_side() {
       Some(Rejection::NotOne(NotOneRejection::new(field)))
     );
   }
+}
+
+#[test]
+fn a_relation_whose_whole_way_is_too_long_is_refused() {
+  let nest = Meta::of::<Nest>();
+  let steps = |at| {
+    let reach = Reach::new(nest, at)?;
+    let (here, _) = reach.sides();
+    Ok(here.members().map(|at| at.len()).collect::<Vec<_>>())
+  };
+  assert_eq!(steps(Nest::NEAR.at()), Ok(vec![7]));
+  assert_eq!(steps(Nest::FAR.at()), Ok(vec![8]));
+  // the step to the collection is one more
+  let [near, far] = [Nest::NEAR.at(), Nest::FAR.at()].map(|at| Nest::ALL.at().then(at));
+  assert_eq!(steps(near), Ok(vec![8]));
+  let field = FieldPath::new(nest, far);
+  assert_eq!(
+    steps(far),
+    Err(Rejection::NotOne(NotOneRejection::new(field)))
+  );
 }

@@ -16,7 +16,6 @@ use core::{
   marker::PhantomData,
 };
 use louver_model::{MAX_KEY_PARTS, NullPlace, PolicyWord, is_name};
-use std::{vec, vec::Vec};
 use vitrina::View;
 
 #[cfg(test)]
@@ -467,18 +466,23 @@ impl Meta {
     }
   }
 
-  /// This type and those of the composites in it, each once: one that holds itself has no end.
-  pub(crate) fn within(&'static self) -> Vec<&'static Self> {
-    let (mut all, mut next) = (vec![self], 0);
-    while let Some(of) = all.get(next).copied() {
-      for inside in of.members().iter().filter_map(MemberMeta::inside) {
-        if !all.contains(&inside) {
-          all.push(inside)
+  /// Whether `f` holds for this type or for one of the composites in it, each asked once: one that
+  /// holds itself has no end. `None` where they are more than 64 types, which are not all asked.
+  pub(crate) fn any_within(&'static self, f: impl Fn(&'static Self) -> bool) -> Option<bool> {
+    let (mut all, mut len, mut next) = ([self; 64], 1, 0);
+    while next < len {
+      if f(all[next]) {
+        return Some(true);
+      }
+      for inside in all[next].members().iter().filter_map(MemberMeta::inside) {
+        if !all[..len].contains(&inside) {
+          *all.get_mut(len)? = inside;
+          len += 1
         }
       }
       next += 1
     }
-    all
+    Some(false)
   }
 
   /// The same at another address: a debug build may hold a constant in several places.

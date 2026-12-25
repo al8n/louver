@@ -40,6 +40,10 @@ pub(crate) use marked;
 #[cfg(test)]
 mod tests;
 
+/// A way passes at most so many relations: each is a step.
+#[cfg(any(feature = "std", feature = "alloc"))]
+pub(crate) const MAX_ROUTE: usize = MAX_STEPS;
+
 /// The top bit of a step: it goes over a relation.
 const RELATION: u16 = 1 << 15;
 
