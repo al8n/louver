@@ -1,7 +1,9 @@
 //! What is asked of an entity: which rows, in which order, and how many.
 use crate::{
-  Cell, Entity, FieldPath, Filter, KeyPaths, Limit, Link, MemberMeta, Members, Meta, Path,
-  Rejection, Row, Scalar, Steps, ValueRef,
+  Cell, Entity, FieldPath, Filter, KeyPaths, Limit, Link, MemberMeta, Members, Meta, OutOfMemory,
+  Path, Rejection, Row, Scalar, Steps, ValueRef,
+  filter::{Made, Over, cap},
+  memory::{Room, copied},
   meta::leaves,
   operand::Operand,
   ops::HasOrd,
@@ -9,9 +11,10 @@ use crate::{
   reach::{Reach, member},
   rejection::UnstorableRejection,
 };
-use core::{fmt, marker::PhantomData};
+use core::{cmp::Ordering, fmt, marker::PhantomData};
 use louver_model::NullPlace;
-use std::{collections::BTreeSet, string::String, vec, vec::Vec};
+use packvec::Utf8BytesMut;
+use std::vec::Vec;
 use vitrina::View;
 
 #[cfg(test)]
@@ -156,7 +159,8 @@ impl fmt::Debug for Take<'_> {
 }
 
 /// Rows that are asked for by name: members that are compared as one value, and that value for each
-/// row, in the order in which they were named.
+/// row, in the order in which they were named. It is whole: one that could not be made is an error,
+/// and never a shorter one.
 #[derive(Clone, View)]
 #[view(view = none)]
 pub struct KeyList {
@@ -169,23 +173,22 @@ pub struct KeyList {
     doc = "Whether nothing is asked for.",
   ))]
   values: Vec<Operand>,
-  /// Why it cannot be asked, for whoever checks the request: it has more keys than any list may
-  /// have, or a value without a stored form.
-  #[view(get(by = copy, const))]
-  refused: Option<Rejection>,
 }
 
 impl KeyList {
   /// How many values there are. One that is named twice counts twice.
   pub fn len(&self) -> usize {
-    self.values.len() / self.members.len().max(1)
+    self.values.len() / self.parts()
   }
 
   /// The value at that place: a part for each member.
   pub fn get(&self, i: usize) -> Option<impl Iterator<Item = ValueRef<'_>>> {
-    let parts = self.members.len().max(1);
-    let value = self.values.chunks_exact(parts).nth(i)?;
+    let value = self.values.chunks_exact(self.parts()).nth(i)?;
     Some(value.iter().map(Operand::get))
+  }
+
+  fn parts(&self) -> usize {
+    self.members.len().max(1)
   }
 }
 
@@ -199,42 +202,72 @@ impl fmt::Debug for KeyList {
 }
 
 impl KeyList {
-  /// For these members of that type; a whole composite is asked for by its own.
-  fn new(of: &'static Meta, members: impl IntoIterator<Item = Steps>) -> Self {
-    let (mut out, mut fits) = (vec![], true);
+  /// No value yet, for these members of that type; a whole composite is asked for by its own.
+  fn new(of: &'static Meta, members: impl IntoIterator<Item = Steps>) -> Result<Self, Rejection> {
+    let mut out = Vec::new();
     for at in members {
-      match member(of, at).and_then(|m| m.inside()) {
-        None => out.push(at),
-        Some(inside) => {
-          fits &= leaves(inside, at, &mut |at, m| {
-            if m.inside().is_none() {
-              out.push(at)
-            }
-            true
-          })
+      let Some(inside) = member(of, at).and_then(|m| m.inside()) else {
+        out.give(at)?;
+        continue;
+      };
+      let mut given = Ok(());
+      let fits = leaves(inside, at, &mut |at, m| {
+        if m.inside().is_none() && given.is_ok() {
+          given = out.give(at)
         }
+        true
+      });
+      if !fits {
+        return Err(Rejection::over(Limit::Steps));
+      }
+      given?
+    }
+    Ok(Self {
+      members: out,
+      values: Vec::new(),
+    })
+  }
+
+  /// The same once more. `clone` ends the process where there is no room.
+  fn copy(&self) -> Result<Self, OutOfMemory> {
+    Ok(Self {
+      members: copied(&self.members, |at| Ok(*at))?,
+      values: copied(&self.values, Operand::copy)?,
+    })
+  }
+
+  /// Adds one value, which `f` spreads out; none where that says that it meets nothing, and no part
+  /// of one that was not made.
+  fn add(
+    &mut self,
+    f: impl FnOnce(&mut Vec<Operand>) -> Result<bool, Rejection>,
+  ) -> Result<(), Rejection> {
+    let from = self.values.len();
+    let whole = f(&mut self.values);
+    if !matches!(whole, Ok(true)) {
+      self.values.truncate(from)
+    }
+    whole.map(drop)
+  }
+
+  /// Keeps the first of each value that stands here more than once, and counts what is left. `at`
+  /// is working space.
+  fn once(&mut self, at: &mut Vec<u32>) -> Result<(), Rejection> {
+    let (parts, len) = (self.parts(), self.len());
+    let value = |n: u32| &self.values[n as usize * parts..][..parts];
+    at.clear();
+    at.room(len)?;
+    at.extend(0..len as u32);
+    at.sort_unstable_by(|a, b| value(*a).cmp(value(*b)).then(a.cmp(b)));
+    at.dedup_by(|b, a| value(*a).cmp(value(*b)) == Ordering::Equal);
+    at.sort_unstable();
+    for (to, from) in (0..).zip(at.iter().map(|n| *n as usize)) {
+      for part in 0..parts {
+        self.values.swap(to * parts + part, from * parts + part)
       }
     }
-    Self {
-      members: out,
-      values: vec![],
-      refused: (!fits).then_some(Rejection::over(Limit::Steps)),
-    }
-  }
-
-  /// Adds one value. `false`: no more can be added.
-  fn push(&mut self, value: Vec<Operand>) -> bool {
-    if self.refused.is_some() {
-      return false;
-    }
-    self.values.extend(value);
-    self.len() <= Limit::Items.cap() as usize || self.refuse(Rejection::over(Limit::Items))
-  }
-
-  fn refuse(&mut self, why: Rejection) -> bool {
-    self.values = vec![];
-    self.refused = self.refused.or(Some(why));
-    false
+    self.values.truncate(at.len() * parts);
+    Ok(cap(at.len(), Limit::Items)?)
   }
 }
 
@@ -247,7 +280,7 @@ fn spread(
   value: Cell<'_>,
   out: &mut Vec<Operand>,
 ) -> Result<bool, Rejection> {
-  let (mut whole, mut refused) = (true, None);
+  let (mut whole, mut refused, mut room) = (true, None, Ok(()));
   let mut put = |below: Steps, m: &'static MemberMeta| match (value.at(below), m.inside()) {
     (Cell::Row(_), Some(_)) => true,
     (Cell::Value(v), None) if m.kind() == Some(v.kind()) => {
@@ -258,7 +291,7 @@ fn spread(
           None,
         )))
       }
-      out.push(v.into());
+      room = room.and_then(|()| out.give(Operand::keep(v)?));
       false
     }
     _ => {
@@ -275,67 +308,109 @@ fn spread(
   {
     return Err(Rejection::over(Limit::Steps));
   }
-  refused.map_or(Ok(whole), Err)
+  if let Some(why) = refused {
+    return Err(why);
+  }
+  room?;
+  Ok(whole)
 }
 
 /// What is asked of an entity: the rows that meet a condition, or that are named by their keys;
 /// their order; one page of them; and what else is read beside each.
+///
+/// A request that cannot be asked holds the reason for whoever checks it, and nothing else: a limit
+/// that it passes, a value without a stored form, or that no memory was left. No method ends the
+/// process, nor does `clone`, and none returns a `Result`.
 #[derive(View)]
 #[view(view = none, skip(get))]
 pub struct Request<E> {
-  filter: Filter<E>,
+  /// What is asked, or why it cannot be.
+  #[view(into(vis = pub(crate), attrs(cfg(test))))]
+  asked: Result<Asked<E>, Rejection>,
+}
+
+/// A request against which nothing stands so far. All that was asked is in it.
+#[derive(View)]
+#[view(view = none, skip(get))]
+pub(crate) struct Asked<E> {
+  filter: Made,
   /// The rows that are named, if any are.
   #[view(into(vis = pub(crate), attrs(cfg(test))))]
   keys: Option<KeyList>,
   order: Vec<SortKey<E>>,
   /// This page, and its tokens beside it.
   take: Take<'static>,
-  after: Option<String>,
-  before: Option<String>,
+  after: Option<Utf8BytesMut>,
+  before: Option<Utf8BytesMut>,
   with: Vec<Wanted<E>>,
 }
 
+impl<E> Asked<E> {
+  fn copy(&self) -> Result<Self, OutOfMemory> {
+    let token = |t: &Option<Utf8BytesMut>| t.as_deref().map(kept).transpose();
+    Ok(Self {
+      filter: self.filter.copy()?,
+      keys: self.keys.as_ref().map(KeyList::copy).transpose()?,
+      order: copied(&self.order, |key| Ok(*key))?,
+      take: self.take,
+      after: token(&self.after)?,
+      before: token(&self.before)?,
+      with: copied(&self.with, |member| Ok(*member))?,
+    })
+  }
+}
+
+/// A token's own copy.
+fn kept(token: &str) -> Result<Utf8BytesMut, OutOfMemory> {
+  Utf8BytesMut::try_copy_from_str(token).map_err(|_| OutOfMemory)
+}
+
+/// Where there is no room for the copy, the copy says so.
 impl<E> Clone for Request<E> {
   fn clone(&self) -> Self {
-    Self {
-      filter: self.filter.clone(),
-      keys: self.keys.clone(),
-      order: self.order.clone(),
-      take: self.take,
-      after: self.after.clone(),
-      before: self.before.clone(),
-      with: self.with.clone(),
-    }
+    let asked = match &self.asked {
+      Ok(asked) => asked.copy().map_err(Rejection::from),
+      Err(why) => Err(*why),
+    };
+    Self { asked }
   }
 }
 
 impl<E> fmt::Debug for Request<E> {
   fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    let asked = match &self.asked {
+      Ok(asked) => asked,
+      Err(why) => return f.debug_tuple("Request").field(why).finish(),
+    };
     let take = Take {
-      after: self.after.as_deref(),
-      before: self.before.as_deref(),
-      ..self.take
+      after: asked.after.as_deref(),
+      before: asked.before.as_deref(),
+      ..asked.take
     };
     f.debug_struct("Request")
-      .field("filter", &self.filter)
-      .field("keys", &self.keys)
-      .field("order", &self.order)
+      .field("filter", &asked.filter)
+      .field("keys", &asked.keys)
+      .field("order", &asked.order)
       .field("take", &take)
-      .field("with", &self.with)
+      .field("with", &asked.with)
       .finish()
   }
 }
 
 impl<E> From<Filter<E>> for Request<E> {
   fn from(filter: Filter<E>) -> Self {
-    Self {
+    let made = filter.into_raw().into_made();
+    let asked = made.map(|filter| Asked {
       filter,
       keys: None,
-      order: vec![],
+      order: Vec::new(),
       take: Take::default(),
       after: None,
       before: None,
-      with: vec![],
+      with: Vec::new(),
+    });
+    Self {
+      asked: asked.map_err(Rejection::from),
     }
   }
 }
@@ -346,44 +421,80 @@ impl<E> Request<E> {
     Filter::always().into()
   }
 
+  /// With one thing more, which `put` puts in. `more` was held against its own limits before any
+  /// memory was asked for it.
+  ///
+  /// Of two reasons the first is held, but one that has nothing to do with memory goes before the
+  /// lack of it: so the word does not follow from the order in which things are said.
+  fn and<T>(
+    self,
+    more: Result<T, Over>,
+    put: impl FnOnce(Asked<E>, T) -> Result<Asked<E>, Over>,
+  ) -> Self {
+    let asked = match (self.asked, more) {
+      (Ok(asked), Ok(more)) => put(asked, more).map_err(Rejection::from),
+      (Ok(_) | Err(Rejection::OutOfMemory), Err(over)) => Err(over.into()),
+      (Err(why), _) => Err(why),
+    };
+    Self { asked }
+  }
+
   /// Only the rows that meet this condition too.
   #[must_use]
-  pub fn filter(mut self, more: Filter<E>) -> Self {
-    self.filter = self.filter.and(more);
-    self
+  pub fn filter(self, more: Filter<E>) -> Self {
+    self.and(more.into_raw().into_made(), |asked, more| {
+      let filter = asked.filter.and(more)?;
+      Ok(Asked { filter, ..asked })
+    })
   }
 
   /// This page. Its tokens are copied.
   #[must_use]
-  pub fn take(mut self, page: Take<'_>) -> Self {
-    self.after = page.after.map(Into::into);
-    self.before = page.before.map(Into::into);
-    self.take = Take {
-      last: page.last,
-      size: page.size,
-      ..Take::default()
-    };
-    self
+  pub fn take(self, page: Take<'_>) -> Self {
+    let mut tokens = [page.after, page.before].into_iter().flatten();
+    let fits = tokens.try_for_each(|t| cap(t.len(), Limit::Token));
+    self.and(fits, |asked, ()| {
+      Ok(Asked {
+        take: Take {
+          last: page.last,
+          size: page.size,
+          ..Take::default()
+        },
+        after: page.after.map(kept).transpose()?,
+        before: page.before.map(kept).transpose()?,
+        ..asked
+      })
+    })
   }
 
   /// Sorted by these keys, the most important first, after those that it has.
   ///
-  /// No order has more keys than the cap of [`Limit::SortKeys`]. One above it is kept, for which the
-  /// request is refused, and the rest is not read.
+  /// No order has more keys than the cap of [`Limit::SortKeys`]. A request for more is refused, and
+  /// of those that are too many one is read.
   #[must_use]
-  pub fn order(mut self, by: impl IntoIterator<Item = SortKey<E>>) -> Self {
-    let room = (Limit::SortKeys.cap() as usize + 1).saturating_sub(self.order.len());
-    self.order.extend(by.into_iter().take(room));
-    self
+  pub fn order(self, by: impl IntoIterator<Item = SortKey<E>>) -> Self {
+    let mut by = by.into_iter().fuse();
+    let few: [_; MOST_KEYS + 1] = core::array::from_fn(|_| by.next());
+    let n = few.iter().flatten().count();
+    self.and(cap(n, Limit::SortKeys), |mut asked, ()| {
+      cap(asked.order.len() + n, Limit::SortKeys)?;
+      asked.order.room(n)?;
+      asked.order.extend(few.into_iter().flatten());
+      Ok(asked)
+    })
   }
 
   /// Reads that member too, beyond a reference: `Issue::PROJECT.then(Project::NAME)`.
   #[must_use]
-  pub fn with(mut self, member: impl Into<Wanted<E>>) -> Self {
-    self.with.push(member.into());
-    self
+  pub fn with(self, member: impl Into<Wanted<E>>) -> Self {
+    self.and(Ok(member.into()), |mut asked, member| {
+      asked.with.give(member)?;
+      Ok(asked)
+    })
   }
 }
+
+const MOST_KEYS: usize = Limit::SortKeys.cap() as usize;
 
 impl<E: Entity> Request<E> {
   /// The row with that key.
@@ -396,24 +507,27 @@ impl<E: Entity> Request<E> {
   where
     E::Key: 'a,
   {
-    let of = Meta::of::<E>();
-    let mut list = KeyList::new(of, of.key().iter().copied());
-    for key in keys {
-      let (mut parts, mut value, mut said) = (of.key().iter(), vec![], Ok(true));
-      E::KeyPaths::each(key, &mut |part| {
-        if let (Some(at), Ok(true)) = (parts.next(), said) {
-          said = spread(of, *at, part, &mut value)
-        }
-      });
-      let more = match said {
-        Ok(whole) => !whole || list.push(value),
-        Err(why) => list.refuse(why),
-      };
-      if !more {
-        break;
+    let (of, keys) = (Meta::of::<E>(), keys.into_iter());
+    let list = || {
+      let least = keys.size_hint().0;
+      cap(least, Limit::Items)?;
+      let mut list = KeyList::new(of, of.key().iter().copied())?;
+      list.values.room(least * list.parts())?;
+      for (key, n) in keys.zip(1..) {
+        cap(n, Limit::Items)?;
+        list.add(|values| {
+          let (mut parts, mut said) = (of.key().iter(), Ok(true));
+          E::KeyPaths::each(key, &mut |part| {
+            if let (Some(at), Ok(true)) = (parts.next(), said) {
+              said = spread(of, *at, part, values)
+            }
+          });
+          said
+        })?
       }
-    }
-    Self::named(list)
+      Ok(list)
+    };
+    Self::named(list())
   }
 
   /// The rows to which a relation leads from these: each once, and none for a key with a null in
@@ -422,50 +536,53 @@ impl<E: Entity> Request<E> {
     relation: Link<S, E, M>,
     rows: impl IntoIterator<Item = &'a (impl Row<Entity = S> + 'a)>,
   ) -> Self {
-    let (of, from) = (Meta::of::<E>(), Meta::of::<S>());
-    let reach = match Reach::new(from, relation.at()) {
-      Ok(reach) => reach,
-      Err(why) => {
-        let mut none = KeyList::new(of, []);
-        none.refuse(why);
-        return Self::named(none);
-      }
-    };
-    let (here, there) = reach.sides();
-    let mut list = KeyList::new(of, there.members());
-    #[allow(clippy::mutable_key_type)] // a cell counts who shares the bytes, and they never change
-    let mut values = BTreeSet::new();
-    for row in rows {
-      let mut one = |cell: Cell<'_>| {
-        let (mut value, mut whole) = (vec![], true);
-        for (at, below) in here.members().zip(here.below()) {
-          match spread(from, at, cell.at(*below), &mut value) {
-            Ok(all) => whole &= all,
-            Err(why) => return !list.refuse(why),
+    let list = || {
+      let (of, from) = (Meta::of::<E>(), Meta::of::<S>());
+      let (here, there) = Reach::new(from, relation.at())?.sides();
+      let mut list = KeyList::new(of, there.members())?;
+      let (mut at, mut most, mut done) = (Vec::new(), 64, Ok(()));
+      for row in rows {
+        let mut one = |cell: Cell<'_>| {
+          // a row may go on after it was told to stop
+          if done.is_err() {
+            return true;
+          }
+          done = list.add(|values| {
+            let mut ways = here.members().zip(here.below());
+            ways.try_fold(true, |whole, (at, below)| {
+              spread(from, at, cell.at(below), values).map(|all| whole & all)
+            })
+          });
+          // many rows may name one: the list has at most twice the different keys, and a few
+          if done.is_ok() && list.len() > most {
+            done = list.once(&mut at);
+            most = most.max(2 * list.len())
+          }
+          done.is_err()
+        };
+        match here.list() {
+          None => {
+            one(Cell::Row(row));
+          }
+          Some(at) => {
+            Cell::Row(row).each(at, &mut one);
           }
         }
-        if whole {
-          values.insert(value);
-        }
-        // one more than fit is enough for `push` to refuse them
-        values.len() > Limit::Items.cap() as usize
-      };
-      let stop = match here.list() {
-        None => one(Cell::Row(row)),
-        Some(at) => Cell::Row(row).each(at, &mut one) == Some(true),
-      };
-      if stop {
-        break;
+        done?
       }
-    }
-    let _ = values.into_iter().all(|v| list.push(v));
-    Self::named(list)
+      list.once(&mut at)?;
+      Ok(list)
+    };
+    Self::named(list())
   }
 
-  fn named(keys: KeyList) -> Self {
-    Self {
-      keys: Some(keys),
-      ..Self::list()
-    }
+  fn named(keys: Result<KeyList, Rejection>) -> Self {
+    let asked = keys.and_then(|keys| {
+      Ok(Asked {
+        keys: Some(keys),
+        ..Self::list().asked?
+      })
+    });
+    Self { asked }
   }
 }

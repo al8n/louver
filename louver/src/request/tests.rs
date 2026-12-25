@@ -1,6 +1,10 @@
 use super::*;
 use crate::{Lift, ListKind, fixture::entities::*, path::Hop};
-use std::format;
+use std::{collections::BTreeSet, format, string::String, vec, vec::Vec};
+
+fn asked<E>(r: Request<E>) -> Asked<E> {
+  r.asked.ok().unwrap()
+}
 
 #[test]
 fn a_request_keeps_what_it_is_told() {
@@ -14,8 +18,13 @@ fn a_request_keeps_what_it_is_told() {
     .take(Take::last(5).after("a s3cret").before("a s3cret"));
   let two =
     "[In(Member([Member(1)]), [Number(..)]), In(Member([Member(1)]), [Number(..)]), All(2)]";
+  let said = format!("{r:?}");
+  assert_eq!(said, format!("{:?}", r.clone()));
+  assert!(!said.contains("s3cret"), "{said}");
+  assert!(said.contains("after: true, before: true"), "{said}");
+  let r = asked(r);
   assert_eq!(format!("{:?}", r.filter), two);
-  let order = |r: &Request<Issue>| -> Vec<_> {
+  let order = |r: &Asked<Issue>| -> Vec<_> {
     let keys = r.order.iter().map(|key| key.raw());
     keys
       .map(|k| (k.at(), k.is_descending(), k.nulls()))
@@ -32,11 +41,7 @@ fn a_request_keeps_what_it_is_told() {
   assert_eq!(take, (true, Some(5)));
   let tokens = (r.after.as_deref(), r.before.as_deref());
   assert_eq!(tokens, (Some("a s3cret"), Some("a s3cret")));
-  let said = format!("{r:?}");
-  assert_eq!(said, format!("{:?}", r.clone()));
-  assert!(!said.contains("s3cret"), "{said}");
-  assert!(said.contains("after: true, before: true"), "{said}");
-  let none = Request::from(Issue::NO.eq(1));
+  let none = asked(Issue::NO.eq(1).into());
   let first = (
     none.take.is_last(),
     none.take.size(),
@@ -52,7 +57,7 @@ fn a_request_keeps_what_it_is_told() {
   );
 }
 
-/// One key too many is there to be refused by.
+/// One key too many is enough to be refused for.
 #[test]
 fn an_order_is_read_one_key_past_the_most() {
   let most = Limit::SortKeys.cap() as usize;
@@ -61,13 +66,15 @@ fn an_order_is_read_one_key_past_the_most() {
     read += 1;
     Issue::NO.asc()
   });
-  let r = Request::<Issue>::list().order(keys);
-  assert_eq!((r.order.len(), read), (most + 1, most + 1));
-  assert_eq!(r.order([Issue::NO.asc()]).order.len(), most + 1);
+  let over = Some(Rejection::over(Limit::SortKeys));
+  let long = Request::<Issue>::list().order(keys);
+  assert_eq!((long.asked.err(), read), (over, most + 1));
   let two = Request::list()
     .order([Issue::NO.asc()])
     .order(vec![Issue::TITLE.asc(); most - 1]);
-  assert_eq!(two.order.len(), most);
+  assert_eq!(asked(two.clone()).order.len(), most);
+  assert_eq!(two.clone().order([Issue::NO.asc()]).asked.err(), over);
+  assert_eq!(asked(two.order([])).order.len(), most);
 }
 
 /// A part of a key, to be compared.
@@ -115,6 +122,11 @@ fn stands<T: Members>(row: &T, members: &[Steps]) -> Vec<Vec<Option<String>>> {
   out
 }
 
+/// The keys of a request that names some.
+fn named<E>(r: Request<E>) -> KeyList {
+  asked(r).keys.unwrap()
+}
+
 /// Whether the list names that row.
 fn names<T: Members>(list: &KeyList, row: &T) -> bool {
   let stands = stands(row, list.members());
@@ -134,9 +146,7 @@ fn leads<S: Held + Members, T: Held + Entity, A>(
   for round in 0..200 {
     let from: Vec<S> = dice.of(round % 4);
     let to: Vec<T> = dice.of(12);
-    let asked = Request::targets(link, &from);
-    let list = asked.keys.as_ref().unwrap();
-    assert_eq!(list.refused(), None);
+    let list = &named(Request::targets(link, &from));
     for row in &to {
       let want = from.iter().any(|s| meets(s, row));
       assert_eq!(names(list, row), want, "{:?}", link.raw());
@@ -195,68 +205,52 @@ fn targets_are_the_rows_to_which_a_relation_leads() {
 
 #[test]
 fn a_value_without_a_form_and_a_whole_without_an_end_name_no_rows() {
-  let refused = |r: Request<Note>| r.keys.unwrap().refused();
   let note = |state| Note {
     state,
     ..Note::default()
   };
   let known = [note(State::Todo), note(State::Done), note(State::Todo)];
-  let of = Request::targets(Note::ALIKE, &known).keys.unwrap();
-  assert_eq!((of.refused(), of.len(), of.members().len()), (None, 2, 3));
+  let of = named(Request::targets(Note::ALIKE, &known));
+  assert_eq!((of.len(), of.members().len()), (2, 3));
   let field = FieldPath::new(Meta::of::<Note>(), Note::STATE.at());
-  assert_eq!(
-    refused(Request::targets(
-      Note::ALIKE,
-      &[note(State::Todo), note(State::Other(7))]
-    )),
-    Some(Rejection::Unstorable(UnstorableRejection::new(
-      field, "state", None
-    )))
-  );
-  assert_eq!(
-    refused(Request::targets(Note::AS_DEEP, &[note(State::Todo)])),
-    Some(Rejection::over(Limit::Steps))
-  );
+  let unknown = Request::targets(Note::ALIKE, &[note(State::Todo), note(State::Other(7))]);
+  let no_form = UnstorableRejection::new(field, "state", None);
+  assert_eq!(unknown.asked.err(), Some(Rejection::Unstorable(no_form)));
+  let deep = Request::targets(Note::AS_DEEP, &[note(State::Todo)]);
+  assert_eq!(deep.asked.err(), Some(Rejection::over(Limit::Steps)));
 }
 
 /// The parts of a key, each as it prints.
-fn key<E>(r: &Request<E>, i: usize) -> Vec<String> {
-  r.keys.as_ref().unwrap().get(i).unwrap().map(text).collect()
+fn key(of: &KeyList, i: usize) -> Vec<String> {
+  of.get(i).unwrap().map(text).collect()
 }
 
 #[test]
 fn rows_are_asked_for_by_the_members_of_their_keys() {
-  let one = Request::<Issue>::by_ids(&[(1, 2), (3, 4), (1, 2)]);
-  let keys = one.keys.as_ref().unwrap();
+  let keys = named(Request::<Issue>::by_ids(&[(1, 2), (3, 4), (1, 2)]));
   assert_eq!(keys.members(), [Issue::PROJECT_ID.at(), Issue::NO.at()]);
+  assert_eq!((keys.len(), keys.is_empty()), (3, false));
   assert_eq!(
-    (keys.len(), keys.is_empty(), keys.refused()),
-    (3, false, None)
-  );
-  assert_eq!(
-    (key(&one, 0), key(&one, 1)),
+    (key(&keys, 0), key(&keys, 1)),
     (vec!["1".into(), "2".into()], vec!["3".into(), "4".into()])
   );
-  assert_eq!(key(&one, 0), key(&one, 2));
+  assert_eq!(key(&keys, 0), key(&keys, 2));
   assert!(keys.get(3).is_none());
   // a whole composite stands there by its members
   let about = IssueKey {
     project_id: 5,
     no: 6,
   };
-  let note = Request::<Note>::by_id(&(about, 7));
+  let note = named(Request::<Note>::by_id(&(about, 7)));
   let members = [
     Note::ABOUT.then(IssueKey::PROJECT_ID).at(),
     Note::ABOUT.then(IssueKey::NO).at(),
     Note::FROM.at(),
   ];
-  assert_eq!(note.keys.as_ref().unwrap().members(), members);
+  assert_eq!(note.members(), members);
   assert_eq!(key(&note, 0), ["5", "6", "7"]);
-  let none = Request::<Issue>::by_ids(&[]).keys.unwrap();
-  assert_eq!(
-    (none.len(), none.is_empty(), none.refused()),
-    (0, true, None)
-  );
+  let none = named(Request::<Issue>::by_ids(&[]));
+  assert_eq!((none.len(), none.is_empty()), (0, true));
   assert!(none.get(0).is_none());
 }
 
@@ -264,16 +258,15 @@ fn rows_are_asked_for_by_the_members_of_their_keys() {
 #[test]
 fn a_row_that_is_not_as_its_type_says_names_no_rows() {
   let keys = [1, -1, -2, -3, 2].map(|n| (5, Loose { n: Shaky(n) }, 6));
-  let some = Request::<Strange>::by_ids(&keys);
-  assert_eq!(some.keys.as_ref().unwrap().len(), 2);
+  let some = named(Request::<Strange>::by_ids(&keys));
+  assert_eq!(some.len(), 2);
   assert_eq!(key(&some, 0), ["5", "1", "6"]);
   assert_eq!(key(&some, 1), ["5", "2", "6"]);
   let rows = [1, -1].map(|n| Strange {
     at: Shaky(n),
     ..Strange::default()
   });
-  let same = Request::targets(Strange::SAME, &rows).keys.unwrap();
-  assert_eq!((same.len(), same.refused()), (0, None));
+  assert_eq!(named(Request::targets(Strange::SAME, &rows)).len(), 0);
   // a part that names no member of its type meets nothing either
   let nowhere = Strange::OF.at().then(Steps::one(Hop::Member(9)));
   let said = spread(Meta::of::<Strange>(), nowhere, Cell::Null, &mut vec![]);
@@ -283,16 +276,14 @@ fn a_row_that_is_not_as_its_type_says_names_no_rows() {
 #[test]
 fn no_list_of_keys_is_longer_than_a_list_may_be() {
   let cap = Limit::Items.cap() as usize;
-  let refused = |r: &Request<User>| {
-    let keys = r.keys.as_ref().unwrap();
-    (keys.refused(), keys.len())
-  };
-  let over = Some(Rejection::over(Limit::Items));
+  let len = |r: Request<User>| r.asked.map(|asked| asked.keys.unwrap().len());
+  let over = Err(Rejection::over(Limit::Items));
   let same = |n| core::iter::repeat_n(&7, n);
-  assert_eq!(refused(&Request::by_ids(same(cap))), (None, cap));
-  assert_eq!(refused(&Request::by_ids(same(cap + 1))), (over, 0));
-  // it does not wait for an end
-  assert_eq!(refused(&Request::by_ids(core::iter::repeat(&7))), (over, 0));
+  assert_eq!(len(Request::by_ids(same(cap))), Ok(cap));
+  assert_eq!(len(Request::by_ids(same(cap + 1))), over);
+  // it does not wait for an end, whether the list says that it has none or not
+  assert_eq!(len(Request::by_ids(core::iter::repeat(&7))), over);
+  assert_eq!(len(Request::by_ids(core::iter::from_fn(|| Some(&7)))), over);
   let lead = |n| Project {
     lead_id: Some(n),
     ..Project::default()
@@ -301,10 +292,56 @@ fn no_list_of_keys_is_longer_than_a_list_may_be() {
   let mut seen = 0;
   let count = |_: &&Project| seen += 1;
   let many = Request::targets(Project::LEAD, rows.iter().inspect(count));
-  assert_eq!((refused(&many), seen), ((over, 0), cap + 1));
+  assert_eq!((len(many), seen <= 2 * cap + 1), (over, true));
   let fits = Request::targets(Project::LEAD, &rows[..cap]);
-  assert_eq!(refused(&fits), (None, cap));
+  assert_eq!(len(fits), Ok(cap));
   // the same row again and again is one
   let same = Request::targets(Project::LEAD, core::iter::repeat_n(&rows[3], cap + 100));
-  assert_eq!(refused(&same), (None, 1));
+  assert_eq!(len(same), Ok(1));
+}
+
+/// An allocator without a size takes no room in any of these.
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn what_a_request_is_made_of_has_not_grown() {
+  let sizes = [
+    size_of::<Path<Issue, i64>>(),
+    size_of::<Link<Issue, Project, crate::One>>(),
+    size_of::<Filter<Issue>>(),
+    size_of::<Request<Issue>>(),
+    size_of::<crate::plan::Plan>(),
+  ];
+  let most = [18, 416, 56, 264, 464];
+  assert!(
+    sizes.iter().zip(most).all(|(n, most)| *n <= most),
+    "{sizes:?}"
+  );
+}
+
+/// Whatever is said first, and whichever part it is about.
+#[test]
+fn a_request_says_a_limit_before_the_memory() {
+  let ran_out = || Request::<User> {
+    asked: Err(Rejection::OutOfMemory),
+  };
+  let why = |r: Request<User>| r.asked.err().unwrap();
+  let one = || User::ID.eq(1);
+  let long = "t".repeat(Limit::Token.cap() as usize + 1);
+  let many = [User::ID.asc(); MOST_KEYS + 1];
+  for (over, limit) in [
+    (ran_out().filter(User::ID.is_in(0..)), Limit::Items),
+    (ran_out().take(Take::first(1).after(&long)), Limit::Token),
+    (ran_out().take(Take::first(1).before(&long)), Limit::Token),
+    (ran_out().order(many), Limit::SortKeys),
+  ] {
+    assert_eq!(why(over.clone()), Rejection::over(limit));
+    // no later step takes its place, nor makes a request of it again
+    let later = over.filter(one()).take(Take::first(1)).order([]);
+    assert_eq!(why(later), Rejection::over(limit));
+  }
+  let later = ran_out().filter(one()).take(Take::first(1)).order([]);
+  assert_eq!(why(later), Rejection::OutOfMemory);
+  // what stands against the keys is said, and never that all rows are asked for
+  let keys = Request::<User>::by_ids(core::iter::repeat(&7)).filter(one());
+  assert_eq!(why(keys), Rejection::over(Limit::Items));
 }
