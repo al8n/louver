@@ -191,6 +191,8 @@ macro_rules! members {
     }
 
     impl Row for $T {
+      type Entity = Self;
+
       fn cell(&self, member: u16) -> Cell<'_> {
         match member {
           $($n => Held::cell(&self.$f),)+
