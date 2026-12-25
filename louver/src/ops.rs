@@ -36,7 +36,7 @@ pub trait HasEq: Sealed {}
 /// An order.
 #[diagnostic::on_unimplemented(
   message = "this type's operators do not include an order",
-  label = "no `lt`, `le`, `gt`, `ge`, `within`, `asc` or `desc` here",
+  label = "no `lt`, `le`, `gt`, `ge`, `in_range`, `asc` or `desc` here",
   note = "its `Scalar` impl says `type Ops = ops::Equal`; say `ops::Ordered` if an order has a meaning"
 )]
 pub trait HasOrd: Sealed {}

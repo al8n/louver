@@ -261,7 +261,7 @@ fn numbers<N: NullState>(path: Path<Issue, i64, N>, get: impl Fn(&Issue) -> Opti
     rows.ask(path.is_in([v, 2]), is(|n, v| n == v || *n == 2));
     rows.ask(path.not_in([v, 2]), is(|n, v| n != v && *n != 2));
     for end in v..=4 {
-      rows.ask(path.within(v..end), |i| {
+      rows.ask(path.in_range(v..end), |i| {
         get(i).map(|n| (v..end).contains(&n))
       });
     }
@@ -663,7 +663,7 @@ fn a_filter_shows_what_it_asks_and_never_with_what() {
       "[Range(Member([Member(1)]), [Number(..)], from)]",
     ),
     (
-      no.within(7..777),
+      no.in_range(7..777),
       "[Range(Member([Member(1)]), [Number(..), Number(..)], from, below)]",
     ),
     (title.is_null(), "[Null(Member([Member(3)]), [])]"),
