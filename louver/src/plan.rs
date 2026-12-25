@@ -372,7 +372,7 @@ pub struct Plan {
   #[view(skip(get))]
   seek: Option<Seek>,
   /// How many rows are read, and from which end.
-  take: Take,
+  take: Take<'static>,
   #[view(skip(get))]
   with: Vec<Reached>,
 }

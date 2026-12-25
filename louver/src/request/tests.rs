@@ -30,11 +30,12 @@ fn a_request_keeps_what_it_is_told() {
   assert_eq!((r.with.len(), r.with[0].at), (1, name.at()));
   let take = (r.take.is_last(), r.take.size());
   assert_eq!(take, (true, Some(5)));
-  let tokens = (r.take.after_token(), r.take.before_token());
+  let tokens = (r.after.as_deref(), r.before.as_deref());
   assert_eq!(tokens, (Some("a s3cret"), Some("a s3cret")));
   let said = format!("{r:?}");
   assert_eq!(said, format!("{:?}", r.clone()));
   assert!(!said.contains("s3cret"), "{said}");
+  assert!(said.contains("after: true, before: true"), "{said}");
   let none = Request::from(Issue::NO.eq(1));
   let first = (
     none.take.is_last(),
