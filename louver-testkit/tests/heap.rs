@@ -1,10 +1,20 @@
 //! What is made on the program's heap, where that has no memory left: a filter, a request and a
-//! value are whole, or have the word for it, and nothing ends the process.
-#![allow(dead_code)]
+//! value are whole, or have the word for it, and nothing ends the process. A filter that is made in
+//! a caller's memory asks the heap for nothing.
+//!
+//! case_two_memories_in_one_filter: E0308
+//! case_a_step_behind_the_memory: E0599
+//! case_a_memory_that_is_not_shared: E0277
+#![allow(dead_code, unexpected_cfgs)]
 
 use louver::{enums::*, guard::*, ops, path::*, plan::Context, *};
-use louver_testkit::memory::{Heap, Metered, whole_or_out_of_heap as whole};
-use std::fmt::Debug;
+use louver_testkit::memory::{
+  Heap, Metered, whole_or_out_of_heap as whole, whole_or_out_of_memory,
+};
+use std::{
+  alloc::{Allocator, Global},
+  fmt::Debug,
+};
 
 #[global_allocator]
 static HEAP: Heap = Heap;
@@ -100,6 +110,8 @@ struct Shift {
   room: Text,
 }
 
+struct Span;
+
 struct Project {
   id: i64,
 }
@@ -131,6 +143,11 @@ impl Shift {
   const ROOM: Path<Shift, Text> = Path::new(2);
 }
 
+impl Span {
+  const START: Path<Span, i64> = Path::new(0);
+  const END: Path<Span, i64> = Path::new(1);
+}
+
 impl Project {
   const ID: Path<Project, i64> = Path::new(0);
   const ISSUES: Link<Project, Issue, Many> = Issue::PROJECT.back(0, "issues");
@@ -146,6 +163,7 @@ impl Issue {
   const SHIFT: Path<Issue, Whole<Shift>> = Path::new(6);
   const TAGS: Path<Issue, List<Text>> = Path::new(7);
   const PROJECT_IDS: Path<Issue, List<i64>> = Path::new(8);
+  const SPAN: Path<Issue, Whole<Span>> = Path::new(9);
 
   const PROJECT: Link<Issue, Project, One> =
     Link::reference(0, "project", &[pair(Issue::PROJECT_ID, Project::KEY.0)]);
@@ -185,6 +203,18 @@ impl Row for Shift {
       (2, _) => cell::<Text>(&self.room),
       _ => Cell::Null,
     }
+  }
+
+  fn each(&self, _: u16, _: &mut dyn FnMut(Cell<'_>) -> bool) -> Option<bool> {
+    None
+  }
+}
+
+impl Row for Span {
+  type Entity = Self;
+
+  fn cell(&self, _: u16) -> Cell<'_> {
+    Cell::Null
   }
 
   fn each(&self, _: u16, _: &mut dyn FnMut(Cell<'_>) -> bool) -> Option<bool> {
@@ -266,6 +296,25 @@ impl Composite for Shift {
   type Ops = ops::Equal;
 }
 
+impl Members for Span {
+  type Guarding = Anywhere;
+  const PARTS: Parts = Parts::new(
+    "Span",
+    &[Span::START.named("start"), Span::END.named("end")],
+    &[],
+  );
+}
+
+impl Composite for Span {
+  type Ops = ops::Equal;
+}
+
+impl Ranged for Span {
+  type Point = i64;
+  const START: Path<Span, i64> = Span::START;
+  const END: Path<Span, i64> = Span::END;
+}
+
 impl Members for Project {
   type Guarding = Ready;
   const PARTS: Parts = Parts::new(
@@ -302,6 +351,7 @@ impl Members for Issue {
       Issue::SHIFT.named("shift"),
       Issue::TAGS.named("tags"),
       Issue::PROJECT_IDS.named("project_ids"),
+      Issue::SPAN.named("span"),
     ],
     &[
       Issue::PROJECT.raw(),
@@ -394,6 +444,152 @@ fn a_filter_is_whole_or_out_of_memory() {
     whole(|| long.clone().and(made.clone())),
   ];
   assert!(asked.iter().all(|n| *n > 0), "{asked:?}");
+}
+
+/// Makes a filter in that memory.
+type Make<A> = fn(A) -> Filter<Issue, A>;
+
+/// Each operator there is.
+fn each<A: Allocator + Clone>() -> Vec<Make<A>> {
+  let all: [Make<A>; _] = [
+    |a| Filter::always_in(a),
+    |a| Filter::never_in(a),
+    |a| Issue::TITLE.within(a).eq(LONG),
+    |a| Issue::TITLE.within(a).ne(LONG),
+    |a| Issue::TITLE.within(a).is_in([LONG; 9]),
+    |a| {
+      let some = (0..9).filter(|n| n % 2 == 0).map(|_| LONG);
+      Issue::TITLE.within(a).not_in(some)
+    },
+    |a| Issue::TITLE.within(a).is_null(),
+    |a| Issue::TITLE.within(a).is_present(),
+    |a| Issue::TITLE.within(a).differs_from(LONG),
+    |a| Issue::STATE.within(a).is_in([State(0), State(7)]),
+    |a| Issue::SHIFT.within(a).eq(DAY),
+    |a| Issue::WEIGHT.within(a).lt(Wide(9)),
+    |a| Issue::WEIGHT.within(a).le(Wide(9)),
+    |a| Issue::WEIGHT.within(a).gt(Wide(9)),
+    |a| Issue::WEIGHT.within(a).ge(Wide(9)),
+    |a| Issue::TITLE.within(a).in_range(LONG..Text("b")),
+    |a| Issue::RIGHTS.within(a).has_all(Rights(5)),
+    |a| Issue::RIGHTS.within(a).has_any(Rights(5)),
+    |a| Issue::RIGHTS.within(a).has_none(Rights(5)),
+    |a| Issue::TITLE.within(a).starts_with(LONG.0),
+    |a| Issue::TITLE.within(a).ends_with(LONG.0),
+    |a| Issue::TITLE.within(a).contains(LONG.0),
+    |a| Issue::TITLE.within(a).ascii_ci().eq(LONG),
+    |a| Issue::TITLE.within(a).ascii_ci().ne(LONG),
+    |a| Issue::TITLE.within(a).ascii_ci().is_in([LONG; 2]),
+    |a| Issue::TITLE.within(a).ascii_ci().not_in([LONG; 2]),
+    |a| Issue::TITLE.within(a).ascii_ci().starts_with(LONG.0),
+    |a| Issue::TITLE.within(a).ascii_ci().ends_with(LONG.0),
+    |a| Issue::TITLE.within(a).ascii_ci().contains(LONG.0),
+    // a stretch, and one that is an instant
+    |a| Issue::SPAN.within(a).overlaps(1..9),
+    |a| Issue::SPAN.within(a).overlaps(9..9),
+    |a| Issue::SPAN.within(a).encloses(1..9),
+    |a| Issue::SPAN.within(a).encloses(9..9),
+    |a| Issue::SPAN.within(a).enclosed_by(1..9),
+    |a| Issue::SPAN.within(a).enclosed_by(9..9),
+    // a collection
+    |a| Issue::TAGS.any(Issue::TAGS.item().within(a).eq(LONG)),
+    |a| Issue::TAGS.all(Issue::TAGS.item().within(a).eq(LONG)),
+    |a| Issue::TAGS.none(Issue::TAGS.item().within(a).eq(LONG)),
+    |a| Issue::TAGS.within(a).is_empty(),
+    |a| Issue::TAGS.within(a).has(LONG),
+    |a| Issue::TAGS.within(a).has_all([LONG; 3]),
+    |a| Issue::TAGS.within(a).has_any([LONG; 3]),
+    |a| Issue::TAGS.within(a).within_set([LONG; 3]),
+    |a| Issue::TAGS.within(a).count().eq(2),
+    |a| Issue::TAGS.within(a).count().ne(2),
+    |a| Issue::TAGS.within(a).count().is_in(0..9),
+    |a| Issue::TAGS.within(a).count().not_in(0..9),
+    |a| Issue::TAGS.within(a).count().lt(2),
+    |a| Issue::TAGS.within(a).count().le(2),
+    |a| Issue::TAGS.within(a).count().gt(2),
+    |a| Issue::TAGS.within(a).count().ge(2),
+    // a relation
+    |a| Issue::PROJECT.within(a).is_found(),
+    |a| Issue::PROJECT.is(Project::ID.within(a).eq(7)),
+    |a| Issue::PROJECTS.any(Project::ID.within(a).eq(7)),
+    |a| Issue::PROJECTS.all(Project::ID.within(a).eq(7)),
+    |a| Issue::PROJECTS.none(Project::ID.within(a).eq(7)),
+    |a| Issue::PROJECTS.within(a).is_empty(),
+    |a| Issue::PROJECTS.within(a).count().ge(2),
+    // several
+    |a| {
+      let one = Issue::PROJECT.then(Project::ID).within(a.clone()).lt(9);
+      let two = !Issue::TITLE.within(a.clone()).eq(LONG);
+      let all = [
+        one.clone().or(two.clone()),
+        Filter::always_in(a.clone()),
+        two,
+      ];
+      Filter::any_in(
+        [Filter::all_in(all, a.clone()), one.clone().and(one).not()],
+        a,
+      )
+    },
+  ];
+  all.into()
+}
+
+#[test]
+fn a_filter_beside_the_heap_asks_it_for_nothing() {
+  let none = Metered::granting(0);
+  for (n, on_heap) in each().into_iter().enumerate() {
+    let said = format!("{:?}", on_heap(Global));
+    let asked = whole_or_out_of_memory(|memory| {
+      let make = each()[n];
+      let made = Heap::metered(&none, || make(memory));
+      let there = format!("{made:?}");
+      Heap::metered(&none, || drop(made));
+      assert!(memory.refused() > 0 || there == said, "{there}, and {said}");
+      there
+    });
+    // it asks there as often as it does on the heap
+    assert!(asked > 0 && asked == whole(|| on_heap(Global)), "{said}");
+  }
+  assert_eq!(none.asked(), 0);
+}
+
+#[test]
+fn a_filter_is_copied_from_one_memory_into_another() {
+  let (none, from) = (Metered::granting(0), Metered::granting_all());
+  for make in each() {
+    let (made, before) = (make(&from), from.asked());
+    let asked = whole_or_out_of_memory(|memory| {
+      let copy = Heap::metered(&none, || made.copy_in(memory));
+      let there = format!("{copy:?}");
+      Heap::metered(&none, || drop(copy));
+      assert!(memory.refused() > 0 || there == format!("{made:?}"));
+      there
+    });
+    assert!(asked > 0 && from.asked() == before, "{made:?}")
+  }
+  assert_eq!((none.asked(), from.held()), (0, 0));
+}
+
+/// The two are of one type. What is joined asks either for more room, and no third one.
+#[test]
+fn a_filter_can_lie_in_two_memories() {
+  let asked = whole_or_out_of_memory(|memory| {
+    let (other, third) = (Metered::granting_all(), Metered::granting(0));
+    let few = || Issue::TITLE.within(memory).eq(LONG);
+    let more = || Issue::ID.within(&other).is_in(0..9);
+    let joined = Filter::all_in([few(), more(), few()], &third).or(more());
+    let said = format!("{joined:?}");
+    drop(joined);
+    assert_eq!((other.held(), third.asked()), (0, 0));
+    #[cfg(case_two_memories_in_one_filter)]
+    let _ = few().and(one());
+    #[cfg(case_a_step_behind_the_memory)]
+    let _ = Issue::PROJECT.within(memory).then(Project::ID).eq(1);
+    #[cfg(case_a_memory_that_is_not_shared)]
+    let _ = Issue::ID.within(Metered::granting_all());
+    said
+  });
+  assert!(asked > 0)
 }
 
 #[test]

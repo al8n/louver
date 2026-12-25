@@ -1,6 +1,6 @@
 use super::*;
 use crate::*;
-use std::{format, vec};
+use std::{alloc::Global, format, vec};
 
 #[test]
 fn every_error_has_the_word_for_it() {
@@ -39,7 +39,7 @@ fn a_joined_list_has_the_one_and_then_the_other() {
 #[test]
 fn a_copy_has_as_many_or_is_none() {
   let of = vec![1, 2, 3];
-  assert_eq!(copied(&of, |n| Ok(n + 1)), Ok(vec![2, 3, 4]));
+  assert_eq!(copied(&of, |n| Ok(n + 1), &Global), Ok(vec![2, 3, 4]));
   let second = |n: &i32| if *n == 2 { Err(OutOfMemory) } else { Ok(*n) };
-  assert_eq!(copied(&of, second), Err(OutOfMemory));
+  assert_eq!(copied(&of, second, &Global), Err(OutOfMemory));
 }

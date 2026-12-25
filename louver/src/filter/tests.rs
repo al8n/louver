@@ -827,6 +827,46 @@ fn a_filter_shows_what_it_asks_and_never_with_what() {
   assert_eq!(format!("{:?}", Desk::PRICE.eq(price)), whole);
 }
 
+/// `&Global` is another memory by its type, so that every value is kept anew.
+#[test]
+fn a_copy_in_another_memory_is_the_same_filter() {
+  fn there_and_back<E>(f: &Filter<E>) -> Filter<E> {
+    f.copy_in(&Global).copy_in(Global)
+  }
+  fn same<E>(f: Filter<E>) {
+    let copy = there_and_back(&f);
+    let (one, other) = (made(&f), made(&copy));
+    assert_eq!(format!("{one:?}"), format!("{other:?}"));
+    assert_eq!(one.bytes, other.bytes);
+    let operands = |f: &Made| -> Vec<_> {
+      let given = f.operands.iter().map(|v| match v {
+        Given::Value(v) => (Some(v.clone()), None),
+        Given::Unstorable(v) => (None, Some((v.of, v.number))),
+        Given::Null | Given::Inside => (None, None),
+      });
+      given.collect()
+    };
+    assert_eq!(operands(one), operands(other));
+  }
+  let place = |state| Place {
+    city: Some("a city that is longer than thirty bytes".into()),
+    keeper_id: None,
+    state: Some(state),
+  };
+  let one = |inner, n| Some(Box::new(Deep { inner, n }));
+  same(Issue::STATE.is_in([State::Done, State::Other(777)]));
+  same(Issue::FILED.is_in([place(State::Done), place(State::Other(777))]));
+  same(Note::DEEP.eq(*(0..3).fold(None, one).unwrap()));
+  same(User::HEIGHT.ge(1.5));
+  same(
+    Issue::NO
+      .in_range(-7..777)
+      .and(!Issue::TIES.count().is_in([1, 2])),
+  );
+  let many = there_and_back(&Issue::NO.is_in(0..));
+  assert_eq!(why(&many), Some(Over::Limit(Limit::Items)));
+}
+
 /// So many limbs, and the top one of them.
 struct Wide(usize, u64);
 

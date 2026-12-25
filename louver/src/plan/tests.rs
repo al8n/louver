@@ -1,6 +1,6 @@
 use super::*;
 use crate::{Lift, Request, Scalar, SortKey, Wanted, fixture::entities::*};
-use std::{format, string::String, vec, vec::Vec};
+use std::{alloc::Global, format, string::String, vec, vec::Vec};
 
 /// A service checks in one task and reads in another, whatever its entity is made of.
 #[test]
@@ -26,7 +26,7 @@ fn a_query_keeps_a_copy_of_its_context() {
 }
 
 fn number(n: i64) -> Operand {
-  Operand::keep(i64::lower(&n).into()).unwrap()
+  Operand::keep(i64::lower(&n).into(), &Global).unwrap()
 }
 
 fn int(v: ValueRef<'_>) -> i64 {
