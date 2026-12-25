@@ -28,7 +28,7 @@ louver-sql = { path = "louver-sql", version = "=0.0.0", default-features = false
 # Text and bytes in the public API.
 packvec = { version = "0.2", default-features = false }
 # Getters and builders, and structs for the variants of an enum.
-vitrina = { version = "0.1.4", default-features = false }
+vitrina = { version = "0.1.5", default-features = false }
 
 proc-macro2 = "1"
 quote = "1"
