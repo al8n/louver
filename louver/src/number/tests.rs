@@ -37,7 +37,7 @@ fn a_number_has_one_answer_in_every_storage() {
     compared(&a, &b);
     stored_as(&a, &mut |how, x| {
       assert_eq!(Dec::read(&x), a, "{how}");
-      heap! { assert_eq!(Dec::read(&NumberBuf::from(x).as_number()), a, "{how}") }
+      heap! { assert_eq!(Dec::read(&NumberBuf::try_from(x).unwrap().as_number()), a, "{how}") }
     });
   }
   // below zero and nothing but zeros in its limbs: the size has one limb more than was lent

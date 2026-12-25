@@ -22,7 +22,7 @@ fn integer<S: Lift<Value: PartialEq + core::fmt::Debug>>() -> usize {
   for (text, number) in corpus::NUMBERS.iter().zip(numbers()) {
     let (given, fit) = (
       ValueRef::Number(number.as_number()),
-      number.as_number().fit(S::HOLDS),
+      number.as_number().fit(S::HOLDS).unwrap(),
     );
     match S::lift(given) {
       Ok(value) => {
@@ -74,7 +74,7 @@ fn stored_bytes_sort_as_their_numbers_and_read_back() {
   for holds in types {
     let mut written = Vec::new();
     for number in numbers() {
-      let Fit::Exact(kept) = number.as_number().fit(holds) else {
+      let Fit::Exact(kept) = number.as_number().fit(holds).unwrap() else {
         continue;
       };
       let mut bytes = vec![0; stored::len(holds).unwrap()];
@@ -119,7 +119,7 @@ fn an_instant_has_one_answer_in_every_unit() {
     let holds = Holds::decimal(18, scale);
     for &nanos in corpus::INSTANTS {
       let (count, cut) = (nanos.div_euclid(unit), nanos.rem_euclid(unit) != 0);
-      let kept = NumberBuf::from(louver::Number::int(count).over(scale));
+      let kept = NumberBuf::try_from(louver::Number::int(count).over(scale)).unwrap();
       let within = |count: i128| i64::try_from(count).is_ok();
       let want = match (within(count), cut) {
         (true, false) => Fit::Exact(kept),
@@ -128,7 +128,7 @@ fn an_instant_has_one_answer_in_every_unit() {
         _ => Fit::Above,
       };
       let given = louver::Number::int(Nanos::new(nanos).get()).over(9);
-      assert_eq!(given.fit(holds), want, "{nanos} in units of {unit} ns");
+      assert_eq!(given.fit(holds), Ok(want), "{nanos} in units of {unit} ns");
     }
   }
 }
