@@ -1044,6 +1044,7 @@ impl<R: Members, S, N: NullState, A: Allocator + Clone> Path<R, S, N, A> {
 
   /// `f` has both members, both ends of the operand, and whether that is an instant. An operand that
   /// ends before it starts becomes a range on the start, for whoever checks the filter to refuse.
+  /// The ends are a step beyond this path, and may be one too many.
   fn stretch<C: Ranged, P: Scalar>(
     self,
     of: &Range<P::Value>,
@@ -1052,9 +1053,17 @@ impl<R: Members, S, N: NullState, A: Allocator + Clone> Path<R, S, N, A> {
   where
     C::Guarding: ReachedFrom<R::Guarding>,
   {
-    let edge = |to: Steps| Path::over_in(self.at().then(to), self.clone().into_alloc());
-    let (start, end) = (edge(C::START.at()), edge(C::END.at()));
+    let edge = |to: Steps| {
+      let at = self.at().join(to)?;
+      Some(Path::over_in(at, self.clone().into_alloc()))
+    };
+    let (Some(start), Some(end)) = (edge(C::START.at()), edge(C::END.at())) else {
+      return RawFilter(Err(Over::Limit(Limit::Steps))).into();
+    };
     let [a, b]: [ValueRef<'_>; 2] = [&of.start, &of.end].map(|v| P::lower(v).into());
+    if let Err(over) = measured(a).and(measured(b)) {
+      return RawFilter(Err(over)).into();
+    }
     match a.partial_cmp(&b) {
       Some(Ordering::Less) => f(start, end, &of.start, &of.end, false),
       Some(Ordering::Equal) => f(start, end, &of.start, &of.end, true),
