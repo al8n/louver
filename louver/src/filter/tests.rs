@@ -2,6 +2,7 @@
 //! against the same said in plain Rust.
 use super::*;
 use crate::{fixture::entities::*, meta::MadeGuard, path::*, *};
+use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::{boxed::Box, collections::BTreeSet, format, rc::Rc, string::String, thread, vec};
 
 /// What a filter says of a row: `None` where a null stands in the place of a value.
@@ -1097,9 +1098,9 @@ fn of_two_reasons_a_filter_holds_the_limit() {
   ] {
     assert_eq!(why(&f), Some(memory))
   }
-  // the search for a limit has an end
+  // the search for a limit has an end, and finds one there: they are too many
   let endless = core::iter::repeat_with(|| over(memory));
-  assert_eq!(why(&Filter::any(endless)), Some(memory));
+  assert_eq!(why(&Filter::any(endless)), Some(Over::Limit(Limit::Nodes)));
 }
 
 #[test]
@@ -1144,4 +1145,92 @@ fn no_depth_of_a_filter_reaches_the_stack() {
   };
   let small = thread::Builder::new().stack_size(64 << 10);
   small.spawn(body).unwrap().join().unwrap()
+}
+
+/// The ends of a stretch are a step beyond it.
+#[test]
+fn a_stretch_that_goes_deeper_than_a_path_is_refused() {
+  let at = |n| (0..n).fold(Steps::NONE, |s, _| s.and(Hop::Member(0)).unwrap());
+  let shift = |n| Path::<Issue, Whole<Shift>>::over(at(n));
+  assert_eq!(made(&shift(7).overlaps(1..2)).operands.len(), 3);
+  for f in [
+    shift(8).overlaps(1..2),
+    shift(8).encloses(1..1),
+    shift(8).enclosed_by(2..1),
+  ] {
+    assert_eq!(why(&f), Some(Over::Limit(Limit::Steps)))
+  }
+}
+
+static READ: AtomicUsize = AtomicUsize::new(0);
+
+/// It counts how often it is asked for a limb.
+struct Counted(usize);
+
+impl Limbs for Counted {
+  fn negative(&self) -> bool {
+    false
+  }
+
+  fn limbs(&self) -> usize {
+    self.0
+  }
+
+  fn limb(&self, _: usize) -> u64 {
+    READ.fetch_add(1, Relaxed);
+    7
+  }
+}
+
+impl Scalar for Counted {
+  type Value = Self;
+  type Kind = kind::Number;
+  type Ops = ops::Ordered;
+
+  fn lower(v: &Self) -> Number<'_> {
+    Number::wide(v)
+  }
+}
+
+/// To compare two is work that grows with them.
+#[test]
+fn the_ends_of_a_stretch_are_measured_before_they_are_compared() {
+  let ends = Counted(1 << 16)..Counted(1 << 16);
+  let f = Issue::SHIFT.overlapping::<Shift, Counted>(&ends);
+  assert_eq!(why(&f), Some(Over::Limit(Limit::NumberBytes)));
+  let read = READ.load(Relaxed);
+  assert!(read < 100, "{read}")
+}
+
+/// What an iterator gives after its end is not looked at.
+#[test]
+fn a_group_ends_with_its_first_none() {
+  let late = |f: Filter<Issue>| {
+    let mut each = [None, Some(f), None].into_iter();
+    core::iter::from_fn(move || each.next().flatten())
+  };
+  let issue = Issue::default();
+  assert_eq!(
+    says(&Filter::any(late(Filter::always())), &issue),
+    Some(false)
+  );
+  assert_eq!(
+    says(&Filter::all(late(Filter::never())), &issue),
+    Some(true)
+  );
+}
+
+/// Those that leave no node in the group are filters nevertheless.
+#[test]
+fn a_group_counts_the_filters_that_it_is_given() {
+  let n = Limit::Nodes.cap() as usize;
+  let always = || Filter::<Issue>::always();
+  let few = Filter::all(core::iter::repeat_with(always).take(n));
+  assert_eq!(made(&few).nodes.len(), 1);
+  let over = Some(Over::Limit(Limit::Nodes));
+  // so many and no more: an end would come, much later
+  let many = core::iter::repeat_with(always).take(10 * n);
+  assert_eq!(why(&Filter::all(many)), over);
+  let many = core::iter::repeat_with(Filter::<Issue>::never).take(10 * n);
+  assert_eq!(why(&Filter::any(many)), over);
 }

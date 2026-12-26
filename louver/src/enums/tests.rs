@@ -82,7 +82,7 @@ fn opening_an_enum_changes_no_stored_value() {
 }
 
 #[test]
-fn an_open_enum_is_read_exactly_and_a_closed_one_in_any_case() {
+fn an_enum_is_read_in_any_case_unless_its_catch_all_holds_names() {
   let t = ValueRef::Text;
   assert_eq!(
     [
@@ -135,7 +135,7 @@ fn an_open_enum_is_read_exactly_and_a_closed_one_in_any_case() {
     ],
     [
       Ok(new::Numbered::Done),
-      Err(BadValue::Unknown(new::Numbered::META)),
+      Ok(new::Numbered::Done),
       Err(BadValue::Range),
       Err(BadValue::Range),
       Ok(new::Numbered::Other(u32::MAX))

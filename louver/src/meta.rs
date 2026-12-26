@@ -159,7 +159,10 @@ impl MemberMeta {
 
   /// The enum's name, if this value of it has no form in its column.
   pub(crate) fn lacks_form(&self, v: ValueRef<'_>) -> Option<&'static str> {
-    let of = self.values().filter(|of| !of.is_by_number())?;
+    let of = self.values()?;
+    if of.is_by_number() || of.holds_names() {
+      return None;
+    }
     matches!(v, ValueRef::Text(NO_NAME)).then_some(of.name())
   }
 }

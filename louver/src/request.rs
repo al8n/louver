@@ -2,7 +2,7 @@
 use crate::{
   Ask, Cell, Entity, FieldPath, Filter, KeyPaths, Limit, Link, MemberMeta, Members, Meta,
   OutOfMemory, Path, Rejection, Row, Scalar, Steps, ValueRef,
-  filter::{Made, Over, cap},
+  filter::{Made, Over, cap, counted, measured},
   memory::{Room, copied},
   meta::leaves,
   operand::Operand,
@@ -262,19 +262,19 @@ impl<A: Allocator + Clone> KeyList<A> {
 
   /// Counts a part, if it may stand here. It is asked before the memory for it.
   fn count(&mut self, v: ValueRef<'_>, sum: Sum) -> Result<(), Over> {
-    let len = Operand::len_of(v);
-    if let ValueRef::Number(_) = v {
-      cap(len, Limit::NumberBytes)?
-    }
-    cap(len, Limit::OperandBytes)?;
-    self.bytes += len;
+    self.bytes += measured(v)?;
     match sum {
       Sum::Now => cap(self.bytes, Limit::KeyBytes),
       Sum::Once => Ok(()),
     }
   }
 
-  fn keep(&mut self, v: ValueRef<'_>) -> Result<(), OutOfMemory> {
+  /// Keeps a part that was counted. Of keys that are named, the first gets the room of one key: so
+  /// a single one is measured before anything is asked for it.
+  fn keep(&mut self, v: ValueRef<'_>, sum: Sum) -> Result<(), OutOfMemory> {
+    if matches!(sum, Sum::Now) && self.values.capacity() == 0 {
+      self.values.room(self.parts())?
+    }
     let v = Operand::keep(v, self.values.allocator())?;
     self.values.give(v)
   }
@@ -336,7 +336,7 @@ fn spread<A: Allocator + Clone>(
         None => out.count(v, sum).map_err(Rejection::from),
       };
       done = match (done, fits) {
-        (Ok(()), Ok(())) => out.keep(v).map_err(Rejection::from),
+        (Ok(()), Ok(())) => out.keep(v, sum).map_err(Rejection::from),
         // of two reasons the one that is not the memory's is said
         (Ok(()) | Err(Rejection::OutOfMemory), Err(why)) => Err(why),
         (done, _) => done,
@@ -358,6 +358,19 @@ fn spread<A: Allocator + Clone>(
     return Err(Rejection::over(Limit::Steps));
   }
   done.map(|()| whole)
+}
+
+/// A key has several members: where the memory ends at one, the next is looked at nevertheless, for
+/// what has nothing to do with memory is said before the lack of it.
+fn also(
+  said: Result<bool, Rejection>,
+  next: impl FnOnce() -> Result<bool, Rejection>,
+) -> Result<bool, Rejection> {
+  match said {
+    Ok(true) => next(),
+    Err(Rejection::OutOfMemory) => next().and(said),
+    _ => said,
+  }
 }
 
 /// What is asked of an entity: the rows that meet a condition, or that are named by their keys;
@@ -490,7 +503,7 @@ impl<E, A: Allocator + Clone> Request<E, A> {
   /// memory was asked for it.
   ///
   /// Of two reasons the first is held, but one that has nothing to do with memory goes before the
-  /// lack of it: so the word does not follow from the order in which things are said.
+  /// lack of it. Nothing but the reason is held, so what earlier calls had gathered counts no more.
   fn and<T>(
     self,
     more: Result<T, Over>,
@@ -514,11 +527,12 @@ impl<E, A: Allocator + Clone> Request<E, A> {
     })
   }
 
-  /// This page. Its tokens are copied.
+  /// This page. Its tokens are copied. No page has more rows than the cap of [`Limit::PageSize`].
   #[must_use]
   pub fn take(self, page: Take<'_>) -> Self {
     let mut tokens = [page.after, page.before].into_iter().flatten();
-    let fits = tokens.try_for_each(|t| cap(t.len(), Limit::Token));
+    let fits = cap(page.size.unwrap_or(0) as usize, Limit::PageSize)
+      .and_then(|()| tokens.try_for_each(|t| cap(t.len(), Limit::Token)));
     self.and(fits, |asked, ()| {
       let alloc = asked.alloc();
       Ok(Asked {
@@ -585,7 +599,7 @@ impl<E: Entity> Request<E> {
   }
 
   /// The rows to which a relation leads from these: each once, and none for a key with a null in
-  /// it.
+  /// it. The rows must end: any number of them may name one, so all are read.
   pub fn targets<'a, S: Members, M>(
     relation: Link<S, E, M>,
     rows: impl IntoIterator<Item = &'a (impl Row<Of = S> + 'a)>,
@@ -608,8 +622,8 @@ impl<E: Entity, A: Allocator + Clone> Request<E, A> {
     Self::keyed(keys, alloc, |key, of, list| {
       let (mut parts, mut said) = (of.key().iter(), Ok(true));
       E::KeyPaths::each(key, &mut |part| {
-        if let (Some(at), Ok(true)) = (parts.next(), said) {
-          said = spread(of, *at, part, list, Sum::Now)
+        if let Some(at) = parts.next() {
+          said = also(said, || spread(of, *at, part, list, Sum::Now))
         }
       });
       said
@@ -622,13 +636,15 @@ impl<E: Entity, A: Allocator + Clone> Request<E, A> {
     alloc: A,
   ) -> Self {
     Self::keyed(rows, alloc, |row, of, list| {
-      for at in of.key() {
-        if !spread(of, *at, Cell::Row(row).at(*at), list, Sum::Now)? {
+      of.key().iter().fold(Ok(true), |said, at| {
+        also(said, || {
+          if spread(of, *at, Cell::Row(row).at(*at), list, Sum::Now)? {
+            return Ok(true);
+          }
           let null = NullRejection::new(FieldPath::new(of, *at), Some(Ask::In));
-          return Err(Rejection::Null(null));
-        }
-      }
-      Ok(true)
+          Err(Rejection::Null(null))
+        })
+      })
     })
   }
 
@@ -639,23 +655,33 @@ impl<E: Entity, A: Allocator + Clone> Request<E, A> {
     alloc: A,
     parts: impl Fn(T, &'static Meta, &mut KeyList<A>) -> Result<bool, Rejection>,
   ) -> Self {
-    let (of, keys) = (Meta::of::<E>(), keys.into_iter());
-    let list = |alloc| {
+    let (of, mut keys, mut n) = (Meta::of::<E>(), keys.into_iter(), 0);
+    let mut list = |alloc| {
       let least = keys.size_hint().0;
       cap(least, Limit::Items)?;
       let mut list = KeyList::new(of, of.key().iter().copied(), alloc)?;
-      list.values.room(least * list.parts())?;
-      for (key, n) in keys.zip(1..) {
+      if least > 1 {
+        list.values.room(least.saturating_mul(list.parts()))?
+      }
+      for key in keys.by_ref() {
+        n += 1;
         cap(n, Limit::Items)?;
         list.add(|list| parts(key, of, list))?
       }
       Ok(list)
     };
-    Self::named(list(alloc.clone()), alloc)
+    let mut list = list(alloc.clone());
+    if let Err(Rejection::OutOfMemory) = list
+      && let Err(over) = counted(keys, n, Limit::Items)
+    {
+      list = Err(over.into())
+    }
+    Self::named(list, alloc)
   }
 
   /// The rows to which a relation leads from these, asked for in that memory: each once, and none
-  /// for a key with a null in it. The rows lie where they lie.
+  /// for a key with a null in it. The rows lie where they lie, and must end, as for
+  /// [`targets`](Request::targets).
   pub fn targets_in<'a, S: Members, M>(
     relation: Link<S, E, M>,
     rows: impl IntoIterator<Item = &'a (impl Row<Of = S> + 'a)>,
@@ -674,12 +700,10 @@ impl<E: Entity, A: Allocator + Clone> Request<E, A> {
             return true;
           }
           done = list.add(|list| {
-            for (at, below) in here.members().zip(here.below()) {
-              if !spread(from, at, cell.at(below), list, Sum::Once)? {
-                return Ok(false);
-              }
-            }
-            Ok(true)
+            let parts = here.members().zip(here.below());
+            parts.fold(Ok(true), |said, (at, below)| {
+              also(said, || spread(from, at, cell.at(below), list, Sum::Once))
+            })
           });
           // many rows may name one: the list has at most twice the different keys, and a few, and
           // twice their bytes

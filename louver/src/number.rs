@@ -13,6 +13,8 @@ mod tests;
 ///
 /// `Sync`, since whoever borrows a number may be held across an `.await`.
 ///
+/// The limbs lie in memory, so there are fewer of them than `usize::MAX`.
+///
 /// Its answers do not change while a number borrows it: each is asked more than once.
 pub trait Limbs: Sync {
   /// Whether it is below zero.
@@ -40,6 +42,8 @@ impl Limbs for u128 {
 }
 
 /// `coefficient / 10^scale`, borrowed. Two are compared by value: 1.0 is 1.00.
+///
+/// To compare two takes no heap, and at most 32 KiB of the stack.
 #[derive(Clone, Copy, View)]
 #[view(view = copy)]
 pub struct Number<'a> {
@@ -47,7 +51,7 @@ pub struct Number<'a> {
   repr: Repr<'a>,
   /// The digits after the point.
   #[view(get(const), with(const, rename = over, doc = "The same coefficient over `10^scale`."))]
-  scale: u32,
+  scale: u16,
 }
 
 #[derive(Clone, Copy)]
@@ -111,9 +115,41 @@ impl Repr<'_> {
   }
 }
 
+/// A limb is divided by so many digits at once: `10^19` is the largest power in one.
+const DIGITS: u32 = 19;
+const BY: u64 = 10u64.pow(DIGITS);
+
+/// The largest scale.
+const MOST_SCALE: u32 = u16::MAX as u32;
+
+/// How many remainders a division by `10^k` has.
+const fn rests(k: u32) -> usize {
+  k.div_ceil(DIGITS) as usize
+}
+
+/// The next limb of a quotient by `10^k`, from the next limb below of what is divided. `rest` holds
+/// what is left so far of each division by up to 19 digits.
+fn step(mut limb: u64, k: u32, rest: &mut [u64]) -> u64 {
+  let mut left = k;
+  for r in rest.iter_mut().take(rests(k)) {
+    let digits = left.min(DIGITS);
+    left -= digits;
+    let by = if digits == DIGITS {
+      BY
+    } else {
+      10u64.pow(digits)
+    } as u128;
+    let v = ((*r as u128) << 64) | limb as u128;
+    limb = (v / by) as u64;
+    *r = (v % by) as u64
+  }
+  limb
+}
+
 /// The coefficient without its sign, the least significant limb first.
 struct Magnitude<'a> {
   of: Repr<'a>,
+  /// Up to the highest that is not zero.
   limbs: usize,
   negative: bool,
   low: usize,
@@ -122,13 +158,19 @@ struct Magnitude<'a> {
 impl<'a> Magnitude<'a> {
   fn new(of: Repr<'a>) -> Self {
     // One limb more below zero: -2^(64 n) may be lent as n limbs of zeros, and its size has n + 1.
-    let limbs = of.limbs() + of.negative() as usize;
-    Self {
+    let limbs = of.limbs().saturating_add(of.negative() as usize);
+    let mut m = Self {
       limbs,
       negative: of.negative(),
       low: (0..limbs).find(|i| of.limb(*i) != 0).unwrap_or(limbs),
       of,
-    }
+    };
+    // whatever is lent above its highest limb is neither divided nor copied
+    m.limbs = (0..limbs)
+      .rev()
+      .find(|i| m.limb(*i) != 0)
+      .map_or(0, |i| i + 1);
+    m
   }
 
   /// `!x + 1` where it is negative: zeros up to the lowest limb that is not, its negation there,
@@ -149,13 +191,19 @@ impl<'a> Magnitude<'a> {
   }
 
   fn bits(&self) -> u64 {
-    (0..self.limbs)
-      .rev()
-      .find_map(|i| {
-        let l = self.limb(i);
-        (l != 0).then(|| 64 * i as u64 + 64 - l.leading_zeros() as u64)
-      })
-      .unwrap_or(0)
+    let Some(top) = self.limbs.checked_sub(1) else {
+      return 0;
+    };
+    (top as u64)
+      .saturating_mul(64)
+      .saturating_add(64 - self.limb(top).leading_zeros() as u64)
+  }
+
+  /// How many zero bits it ends with. A multiple of `10^k` has `k` at least.
+  fn trailing_zeros(&self) -> u64 {
+    (self.low as u64)
+      .saturating_mul(64)
+      .saturating_add(self.limb(self.low).trailing_zeros() as u64)
   }
 
   /// Whether it is below `10^k`, known from the bits alone.
@@ -164,39 +212,46 @@ impl<'a> Magnitude<'a> {
   }
 
   /// Divides by `10^k` and hands the quotient over, its top limb first. Tells whether nothing was
-  /// left. No heap: a frame for each 152 digits.
+  /// left.
+  ///
+  /// No heap: what is left of each 19 digits lies on the stack, 28 KiB for the largest scale. Only
+  /// the digits that a type states can be more, up to 1,292,913,983: to tell a coefficient from
+  /// `10^digits` there is a frame of that size for each 65,550, where the bits alone do not decide.
   fn divide(&self, k: u32, each: &mut dyn FnMut(u64)) -> bool {
-    if k == 0 {
-      (0..self.limbs).rev().for_each(|i| each(self.limb(i)));
-      return true;
+    match rests(k) {
+      0..=8 => self.divide_on::<8>(k, each),
+      9..=128 => self.divide_on::<128>(k, each),
+      _ => self.divide_on::<{ rests(MOST_SCALE) }>(k, each),
     }
-    let (mut by, mut rest, mut left) = ([1u64; 8], [0u64; 8], k);
-    for b in &mut by {
-      let digits = left.min(19);
-      *b = 10u64.pow(digits);
-      left -= digits
-    }
-    let whole = self.divide(left, &mut |mut limb| {
-      for (r, b) in rest.iter_mut().zip(by).take_while(|s| s.1 > 1) {
-        let v = ((*r as u128) << 64) | limb as u128;
-        limb = (v / b as u128) as u64;
-        *r = (v % b as u128) as u64
-      }
-      each(limb)
-    });
-    whole && rest == [0; 8]
+  }
+
+  #[inline(never)]
+  fn divide_on<const N: usize>(&self, k: u32, each: &mut dyn FnMut(u64)) -> bool {
+    let mut rest = [0; N];
+    let here = k.min(DIGITS * N as u32);
+    let mut one = |limb| each(step(limb, here, &mut rest));
+    let whole = if here == k {
+      (0..self.limbs).rev().for_each(|i| one(self.limb(i)));
+      true
+    } else {
+      self.divide(k - here, &mut one)
+    };
+    whole && rest.iter().all(|r| *r == 0)
   }
 
   /// This over `10^k`, against another as it is.
   fn cmp_over(&self, k: u32, other: &Magnitude<'_>) -> Ordering {
-    if self.is_short_of(k) {
-      return if other.bits() > 0 {
-        Less
-      } else if self.bits() > 0 {
-        Greater
-      } else {
-        Equal
-      };
+    // 10^k has one bit more than its logarithm, which may be cut to one less, and a product has as
+    // many bits as its factors or one less
+    let (mine, its, power) = (self.bits(), other.bits(), log2_of_power(k));
+    if mine == 0 || its == 0 {
+      return mine.cmp(&its);
+    }
+    if mine < its.saturating_add(power) {
+      return Less;
+    }
+    if mine > its.saturating_add(power).saturating_add(2) {
+      return Greater;
     }
     if (self.limbs..other.limbs).any(|i| other.limb(i) != 0) {
       return Less;
@@ -266,12 +321,17 @@ impl<'a> Number<'a> {
   /// The sign and the size of a whole number, up to 2^128 - 1.
   pub(crate) fn whole(&self) -> Result<(bool, u128), crate::BadValue> {
     let m = Magnitude::new(self.repr);
-    if m.bits() > 0 && self.scale > 0 && m.is_short_of(self.scale) {
+    let scale = u32::from(self.scale);
+    if m.bits() > 0 && (m.trailing_zeros() < scale as u64 || scale > 0 && m.is_short_of(scale)) {
       return Err(crate::BadValue::Finer);
+    }
+    // 2^128 and more, whether or not something is left
+    if m.bits() > log2_of_power(scale) + 130 {
+      return Err(crate::BadValue::Range);
     }
     let (mut v, mut over) = (0u128, false);
     let whole = m.bits() == 0
-      || m.divide(self.scale, &mut |q| {
+      || m.divide(scale, &mut |q| {
         over |= v >> 64 != 0;
         v = (v << 64) | q as u128
       });
@@ -293,12 +353,8 @@ impl<'a> Number<'a> {
     };
     within
       && digits.is_none_or(|p| {
-        let m = Magnitude::new(self.repr);
-        m.is_short_of(p) || {
-          let mut any = 0;
-          m.divide(p, &mut |q| any |= q);
-          any == 0
-        }
+        let one = Magnitude::new(Repr::Small(1));
+        Magnitude::new(self.repr).cmp_over(p, &one) == Less
       })
   }
 }
@@ -323,7 +379,7 @@ impl Ord for Number<'_> {
     if self.scale < other.scale {
       return other.cmp(self).reverse();
     }
-    let k = self.scale - other.scale;
+    let k = u32::from(self.scale - other.scale);
     if let (Repr::Small(a), Repr::Small(b)) = (self.repr, other.repr) {
       if k == 0 {
         return a.cmp(&b);

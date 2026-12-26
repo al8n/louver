@@ -80,7 +80,7 @@ pub fn write(number: Number<'_>, holds: Holds, out: &mut [u8]) -> Result<usize, 
   let whole = out.len();
   let (scale, body) = out.split_at_mut(whole - n);
   if scaled {
-    scale.copy_from_slice(&(holds.scale() as u16).to_be_bytes())
+    scale.copy_from_slice(&holds.scale().to_be_bytes())
   }
   // above its limbs a number goes on with its sign
   let sign = if number.negative() { 0xff } else { 0 };
@@ -106,7 +106,7 @@ pub fn read(bytes: &[u8], holds: Holds) -> Result<Number<'_>, StoredError> {
     return Err(StoredError::Length);
   }
   let (scale, body) = bytes.split_at(if scaled { 2 } else { 0 });
-  if scaled && *scale != (holds.scale() as u16).to_be_bytes() {
+  if scaled && *scale != holds.scale().to_be_bytes() {
     return Err(StoredError::Scale);
   }
   let number = Number::from_be(body, holds.is_signed(), holds.is_signed());

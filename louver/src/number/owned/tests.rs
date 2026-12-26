@@ -1,5 +1,5 @@
 use crate::{fixture::*, *};
-use std::format;
+use std::{alloc::Global, format};
 
 #[test]
 fn an_operand_is_fitted_and_never_rounded() {
@@ -21,12 +21,12 @@ fn an_operand_is_fitted_and_never_rounded() {
     .chain([(Holds::flags(5), 0, 200)]);
   for (of, lo, hi) in types {
     let s = of.scale();
-    for t in 0..4u32 {
+    for t in 0..4u16 {
       for v in -150i128..=150 {
         let fit = Number::int(v).over(t).fit(of).unwrap();
         for x in lo..=hi {
           // x / 10^s against v / 10^t
-          let want = (x * 10i128.pow(t)).cmp(&(v * 10i128.pow(s)));
+          let want = (x * 10i128.pow(t.into())).cmp(&(v * 10i128.pow(s.into())));
           let at = |b: &NumberBuf| {
             assert_eq!(b.as_number().scale(), s);
             x.cmp(&b.as_number().coefficient().unwrap())
@@ -235,11 +235,11 @@ fn a_decimal_is_fitted_at_the_ends_of_its_bytes() {
     at("0.33", Holds::UNSTATED),
     Fit::Exact(NumberBuf::parse("0.33", 9).unwrap())
   );
-  // a scale of four billion digits costs nothing
+  // the largest scale costs nothing
   assert_eq!(
     [
-      Number::int(1).over(u32::MAX).fit(price).unwrap(),
-      Number::int(-1).over(u32::MAX).fit(price).unwrap(),
+      Number::int(1).over(u16::MAX).fit(price).unwrap(),
+      Number::int(-1).over(u16::MAX).fit(price).unwrap(),
       Number::int(7).fit(Holds::decimal(20, 65_535)).unwrap()
     ],
     [
@@ -387,4 +387,42 @@ fn a_text_is_read_as_it_is_written() {
     .text(),
     "9".repeat(2466)
   );
+}
+
+/// As many limbs as it says, each the same, and none of them kept.
+struct Said(usize, u64);
+
+impl Limbs for Said {
+  fn negative(&self) -> bool {
+    false
+  }
+
+  fn limbs(&self) -> usize {
+    self.0
+  }
+
+  fn limb(&self, _: usize) -> u64 {
+    self.1
+  }
+}
+
+/// It never becomes a shorter one, and nothing is counted past the end of a `usize`.
+#[test]
+fn a_number_that_no_memory_holds_has_a_size_nevertheless() {
+  for limbs in [
+    usize::MAX / 8,
+    usize::MAX / 8 + 2,
+    usize::MAX / 2 + 1,
+    usize::MAX,
+  ] {
+    let of = Said(limbs, u64::MAX);
+    let n = Number::wide(&of);
+    assert!(n.len() > usize::MAX / 2, "{limbs}");
+    assert!(matches!(NumberBuf::copy_in(n, Global), Err(OutOfMemory)));
+    assert!(n > Number::int(1) && n.over(1) > Number::int(1));
+    for holds in [Holds::signed(8), Holds::decimal(20, 8)] {
+      assert!(matches!(n.over(1).fit(holds), Ok(Fit::Above)));
+      assert!(matches!(n.over(20).fit(holds), Ok(Fit::Above)))
+    }
+  }
 }

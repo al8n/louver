@@ -109,6 +109,16 @@ impl Over {
       Self::Memory => other,
     }
   }
+
+  /// One value has several parts: where the memory ends at the first, the next is measured
+  /// nevertheless.
+  fn both(first: Result<(), Self>, next: impl FnOnce() -> Result<(), Self>) -> Result<(), Self> {
+    match first {
+      Ok(()) => next(),
+      Err(Self::Limit(_)) => first,
+      Err(Self::Memory) => next().and(first),
+    }
+  }
 }
 
 /// It is asked before the memory for what it may forbid.
@@ -118,6 +128,24 @@ pub(crate) fn cap(n: usize, limit: Limit) -> Result<(), Over> {
   } else {
     Ok(())
   }
+}
+
+/// Counts on from `n`, where the memory ended at the last of those: too many are too many whatever
+/// memory there is. It reads one past the cap at most.
+pub(crate) fn counted(rest: impl Iterator, n: usize, limit: Limit) -> Result<(), Over> {
+  let most = (limit.cap() as usize + 1).saturating_sub(n);
+  cap(n + rest.take(most).count(), limit)
+}
+
+/// How many bytes that has, if it may be an operand. It is asked before the value is copied, and
+/// before it is compared with another: both are work that grows with it.
+pub(crate) fn measured(v: ValueRef<'_>) -> Result<usize, Over> {
+  let len = Operand::len_of(v);
+  if let ValueRef::Number(_) = v {
+    cap(len, Limit::NumberBytes)?
+  }
+  cap(len, Limit::OperandBytes)?;
+  Ok(len)
 }
 
 /// A filter without its entity, or why it was not made: then nothing of it is left, for whoever
@@ -170,17 +198,12 @@ impl<A: Allocator + Clone> Made<A> {
     cap(len, Limit::OperandBytes)?;
     cap(self.bytes + len, Limit::Bytes)?;
     cap(self.operands.len() + 1, Limit::Operands)?;
-    self.operands.give(make()?)?;
     self.bytes += len;
-    Ok(())
+    Ok(self.operands.give(make()?)?)
   }
 
   fn keep(&mut self, v: ValueRef<'_>, folded: bool) -> Result<(), Over> {
-    let len = Operand::len_of(v);
-    if let ValueRef::Number(_) = v {
-      cap(len, Limit::NumberBytes)?
-    }
-    let alloc = self.alloc();
+    let (len, alloc) = (measured(v)?, self.alloc());
     self.put(len, || {
       let mut v = Operand::keep(v, &alloc)?;
       if folded && let Operand::Text(v) = &mut v {
@@ -206,19 +229,17 @@ impl<A: Allocator + Clone> Made<A> {
     let mut given = Ok(());
     let fits = leaves(of, Steps::NONE, &mut |at, m| {
       let v = Cell::Row(whole).at(at);
-      if given.is_ok() {
-        given = match v {
-          Cell::Value(v) => match m.lacks_form(v) {
-            None => self.keep(v, false),
-            Some(of) => self.put(0, || {
-              Ok(Given::Unstorable(UnstorableGiven { of, number: None }))
-            }),
-          },
-          Cell::Row(_) => self.put(0, || Ok(Given::Inside)),
-          Cell::Null | Cell::List => self.put(0, || Ok(Given::Null)),
-        }
-      }
-      given.is_ok() && matches!(v, Cell::Row(_))
+      given = Over::both(given, || match v {
+        Cell::Value(v) => match m.lacks_form(v) {
+          None => self.keep(v, false),
+          Some(of) => self.put(0, || {
+            Ok(Given::Unstorable(UnstorableGiven { of, number: None }))
+          }),
+        },
+        Cell::Row(_) => self.put(0, || Ok(Given::Inside)),
+        Cell::Null | Cell::List => self.put(0, || Ok(Given::Null)),
+      });
+      !matches!(given, Err(Over::Limit(_))) && matches!(v, Cell::Row(_))
     });
     if !fits {
       return Err(Over::Limit(Limit::Steps));
@@ -226,7 +247,8 @@ impl<A: Allocator + Clone> Made<A> {
     given
   }
 
-  /// Adds the nodes of another; those of a group of this sort stand for the group.
+  /// Adds the nodes of another; those of a group of this sort stand for the group. One node more
+  /// closes the group that is made, and is counted here, before there is memory for these.
   fn take(&mut self, more: RawFilter<A>, any: bool) -> Result<(), Over> {
     let mut more = more.0?;
     more.nodes.pop_if(|last| match last {
@@ -235,7 +257,7 @@ impl<A: Allocator + Clone> Made<A> {
       _ => false,
     });
     let (before, bytes) = (self.operands.len(), self.bytes + more.bytes);
-    cap(self.nodes.len() + more.nodes.len(), Limit::Nodes)?;
+    cap(self.nodes.len() + more.nodes.len() + 1, Limit::Nodes)?;
     cap(before + more.operands.len(), Limit::Operands)?;
     cap(bytes, Limit::Bytes)?;
     if before > 0 {
@@ -348,7 +370,7 @@ impl<A: Allocator + Clone> RawFilter<A> {
     negated: bool,
     alloc: A,
   ) -> Self {
-    let of = of.into_iter();
+    let (mut of, mut n) = (of.into_iter(), 0);
     let test = TestSaid {
       negated,
       folded,
@@ -358,14 +380,21 @@ impl<A: Allocator + Clone> RawFilter<A> {
       let least = of.size_hint().0;
       cap(least, Limit::Items)?;
       // a single one is measured before anything is asked for
-      if least > 1 {
-        out.operands.room(least)?
+      let room = match least {
+        0 | 1 => Ok(()),
+        _ => out.operands.room(least).map_err(Over::from),
+      };
+      let done = room.and_then(|()| {
+        of.try_for_each(|v| {
+          n += 1;
+          cap(n, Limit::Items)?;
+          out.give::<S>(&v, folded)
+        })
+      });
+      if let Err(Over::Memory) = done {
+        counted(of, n, Limit::Items)?
       }
-      for (v, n) in of.zip(1..) {
-        cap(n, Limit::Items)?;
-        out.give::<S>(&v, folded)?
-      }
-      Ok(())
+      done
     })
   }
 
@@ -380,12 +409,13 @@ impl<A: Allocator + Clone> RawFilter<A> {
       ..TestSaid::new(on, Op::Range)
     };
     Self::test(test, alloc, |out| {
+      let mut given = Ok(());
       for v in [low, high] {
         if let Bound::Included(v) | Bound::Excluded(v) = v {
-          out.give::<K>(v, false)?
+          given = Over::both(given, || out.give::<K>(v, false))
         }
       }
-      Ok(())
+      given
     })
   }
 
@@ -428,20 +458,31 @@ impl<A: Allocator + Clone> RawFilter<A> {
   }
 
   fn group(of: impl IntoIterator<Item = Self>, any: bool, alloc: A) -> Self {
-    let mut of = of.into_iter();
+    let mut of = of.into_iter().fuse();
     let (first, second) = match (of.next(), of.next()) {
       (Some(one), None) => return one,
       two => two,
     };
     let mut of = first.into_iter().chain(second).chain(of);
     Self::made(alloc, |out| {
-      match of.try_for_each(|f| out.take(f, any)) {
-        // another may hold a limit, and of two reasons that one is said. So the word does not
-        // follow from the order of the filters. The cap on nodes ends the search
+      // one that leaves no node here is counted too, or a list of such had no end
+      let mut n = 0;
+      match of.try_for_each(|f| {
+        n += 1;
+        cap(n, Limit::Nodes)?;
+        out.take(f, any)
+      }) {
+        // another may hold a limit, or they are too many, and of two reasons a limit is said. So the
+        // word does not follow from the order of the filters
         Err(Over::Memory) => {
-          let rest = of.take(Limit::Nodes.cap() as usize);
-          let whys = rest.filter_map(|f| f.0.err());
-          return Err(whys.fold(Over::Memory, Over::or));
+          let mut why = Over::Memory;
+          let rest = of.inspect(|f| {
+            if let Err(over) = f.0 {
+              why = why.or(over)
+            }
+          });
+          let many = counted(rest, n, Limit::Nodes);
+          return Err(many.err().map_or(why, |many| why.or(many)));
         }
         done => done?,
       }
@@ -627,12 +668,13 @@ impl<E> Filter<E> {
     Self::never_in(Global)
   }
 
-  /// Every one of these. None of them: every row.
+  /// Every one of these. None of them: every row. More than the cap of [`Limit::Nodes`] are refused,
+  /// and of those that are too many one is read.
   pub fn all(of: impl IntoIterator<Item = Self>) -> Self {
     Self::all_in(of, Global)
   }
 
-  /// One of these at least. None of them: no row.
+  /// One of these at least. None of them: no row. No more of them than for [`all`](Self::all).
   pub fn any(of: impl IntoIterator<Item = Self>) -> Self {
     Self::any_in(of, Global)
   }
@@ -1021,6 +1063,7 @@ impl<R: Members, S, N: NullState, A: Allocator + Clone> Path<R, S, N, A> {
 
   /// `f` has both members, both ends of the operand, and whether that is an instant. An operand that
   /// ends before it starts becomes a range on the start, for whoever checks the filter to refuse.
+  /// The ends are a step beyond this path, and may be one too many.
   fn stretch<C: Ranged, P: Scalar>(
     self,
     of: &Range<P::Value>,
@@ -1029,9 +1072,17 @@ impl<R: Members, S, N: NullState, A: Allocator + Clone> Path<R, S, N, A> {
   where
     C::Guarding: ReachedFrom<R::Guarding>,
   {
-    let edge = |to: Steps| Path::over_in(self.at().then(to), self.clone().into_alloc());
-    let (start, end) = (edge(C::START.at()), edge(C::END.at()));
+    let edge = |to: Steps| {
+      let at = self.at().join(to)?;
+      Some(Path::over_in(at, self.clone().into_alloc()))
+    };
+    let (Some(start), Some(end)) = (edge(C::START.at()), edge(C::END.at())) else {
+      return RawFilter(Err(Over::Limit(Limit::Steps))).into();
+    };
     let [a, b]: [ValueRef<'_>; 2] = [&of.start, &of.end].map(|v| P::lower(v).into());
+    if let Err(over) = measured(a).and(measured(b)) {
+      return RawFilter(Err(over)).into();
+    }
     match a.partial_cmp(&b) {
       Some(Ordering::Less) => f(start, end, &of.start, &of.end, false),
       Some(Ordering::Equal) => f(start, end, &of.start, &of.end, true),

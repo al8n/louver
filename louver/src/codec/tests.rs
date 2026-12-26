@@ -102,7 +102,7 @@ fn an_input_is_read_in_more_spellings_and_never_rounded() {
     [
       i64::read(t("5.5")),
       i64::read(n(55, 1)),
-      i64::lift(n(1, u32::MAX)),
+      i64::lift(n(1, u16::MAX)),
       i64::read(t("9223372036854775808")),
       i64::lift(n(1 << 63, 0))
     ],

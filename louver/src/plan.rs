@@ -238,7 +238,8 @@ impl<A: Allocator> Context<A> {
     self.0.get()
   }
 
-  /// The same value once more, in that memory.
+  /// The same value once more, in that memory. What its own `clone` asks for besides, and of which
+  /// memory, is up to the value: one that holds an `Arc` asks for nothing.
   pub fn copy_in(&self, alloc: A) -> Result<Self, OutOfMemory> {
     self.0.again(alloc)
   }

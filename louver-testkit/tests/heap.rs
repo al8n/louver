@@ -924,3 +924,148 @@ fn a_limit_is_said_before_the_memory() {
     Request::<Issue>::list().take(Take::last(1).before(&token))
   });
 }
+
+/// A filter is closed by a node of its own, which is counted with those inside.
+#[test]
+fn the_last_node_is_counted_before_the_memory() {
+  let half = Limit::Nodes.cap() as i64 / 2;
+  let group = || Filter::all((0..half).map(|n| Issue::ID.eq(n)));
+  let (one, two) = (group(), group());
+  refused(Limit::Nodes, || one.and(two));
+}
+
+#[test]
+fn a_page_that_is_too_long_is_said_before_the_memory() {
+  let token = "t".repeat(1 << 10);
+  let most = Limit::PageSize.cap();
+  let made = Request::<Issue>::list();
+  for take in [Take::first(most + 1), Take::last(most + 1)] {
+    let copy = made.clone();
+    refused(Limit::PageSize, || copy.take(take.after(&token)));
+  }
+  let fits = format!("{:?}", made.take(Take::first(most)));
+  assert!(fits.contains("size: Some(10000)"), "{fits}");
+}
+
+/// A value of several parts is one value: each part is measured, wherever the memory ends.
+#[test]
+fn each_part_of_a_value_is_measured_whatever_the_memory() {
+  let long = Text("t".repeat(Limit::OperandBytes.cap() as usize + 1).leak());
+  let of = |room| Shift {
+    start: 1,
+    end: None,
+    room,
+  };
+  over(Limit::OperandBytes, || Seat::SHIFT.eq(of(long)));
+  over(Limit::OperandBytes, || Issue::TITLE.in_range(LONG..long));
+}
+
+/// The members of the key are asked for, and nothing else before it is measured.
+#[test]
+fn a_single_key_is_measured_before_its_room() {
+  let long = Text("t".repeat(Limit::OperandBytes.cap() as usize + 1).leak());
+  let seat = |room| Seat {
+    room,
+    no: 1,
+    shift: DAY,
+  };
+  let makes: [&dyn Fn() -> Request<Seat>; 2] = [&|| Request::by_id(&(long, 1)), &|| {
+    Request::by_rows([&seat(long)])
+  }];
+  for make in makes {
+    let few = Metered::granting(1);
+    let said = format!("{:?}", Heap::metered(&few, make));
+    assert!(said.contains("which: OperandBytes,"), "{said}");
+    assert_eq!(few.refused(), 0)
+  }
+}
+
+/// Limbs on top that only repeat the sign ask for no room.
+#[test]
+fn a_number_takes_room_for_its_value_alone() {
+  struct Low;
+
+  impl Limbs for Low {
+    fn negative(&self) -> bool {
+      false
+    }
+
+    fn limbs(&self) -> usize {
+      1 << 20
+    }
+
+    fn limb(&self, i: usize) -> u64 {
+      if i < 3 { 7 } else { 0 }
+    }
+  }
+
+  let small = Metered::up_to(1 << 10);
+  let made = Heap::metered(&small, || {
+    let n = Number::wide(&Low);
+    let cut = n.over(9).fit(Holds::signed(256));
+    (NumberBuf::try_from(n), cut)
+  });
+  assert!(matches!(made, (Ok(_), Ok(Fit::Between(_)))), "{made:?}");
+  assert_eq!(small.refused(), 0);
+}
+
+/// Says the limit where the memory ends at the first of too many, which do not say how many they
+/// are, and reads one past the cap.
+fn counted_on<T: Debug, V>(
+  limit: Limit,
+  one: impl Fn() -> V,
+  make: impl FnOnce(&mut dyn Iterator<Item = V>) -> T,
+) {
+  let mut read = 0;
+  let mut each = std::iter::from_fn(|| {
+    read += 1;
+    Some(one())
+  });
+  assert!(over(limit, || make(&mut each)) > 0);
+  assert_eq!(read, limit.cap() + 1, "{limit:?}");
+}
+
+#[test]
+fn too_many_filters_are_counted_where_the_memory_ends() {
+  counted_on(Limit::Nodes, one, |each| Filter::all(each));
+  counted_on(Limit::Nodes, one, |each| Filter::any(each));
+  // so many without room are not too many
+  let none = Metered::granting(0);
+  let most = Limit::Nodes.cap() as usize;
+  let made = Heap::metered(&none, || {
+    Filter::all(std::iter::repeat_with(one).take(most))
+  });
+  assert_eq!(format!("{made:?}"), "[no memory was left]");
+}
+
+#[test]
+fn too_many_items_are_counted_where_the_memory_ends() {
+  counted_on(Limit::Items, || LONG, |each| Issue::TITLE.is_in(each));
+  counted_on(
+    Limit::Items,
+    || LONG,
+    |each| Issue::TITLE.ascii_ci().not_in(each),
+  );
+  // two that it says, for which there is no room, and more that it does not
+  counted_on(
+    Limit::Items,
+    || LONG,
+    |each| Issue::TITLE.is_in([LONG, LONG].into_iter().chain(each.skip(2))),
+  );
+}
+
+#[test]
+fn too_many_keys_are_counted_where_the_memory_ends() {
+  let seat = Seat {
+    room: LONG,
+    no: 1,
+    shift: DAY,
+  };
+  let key = (LONG, 1);
+  counted_on(Limit::Items, || &key, |each| Request::<Seat>::by_ids(each));
+  counted_on(
+    Limit::Items,
+    || &seat,
+    |each| Request::<Seat>::by_rows(each),
+  );
+}

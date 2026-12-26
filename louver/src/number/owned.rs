@@ -15,7 +15,7 @@ mod tests;
 pub struct NumberBuf<A: Allocator = Global> {
   /// The shortest two's complement, big-endian. Zero has no byte.
   be: BytesMut<A>,
-  scale: u32,
+  scale: u16,
 }
 
 /// The shortest two's complement of that number.
@@ -32,7 +32,7 @@ fn short(mut be: &[u8]) -> &[u8] {
 }
 
 impl Number<'_> {
-  /// How many bytes that has, without making it.
+  /// How many bytes that has, without making it: `usize::MAX` where nobody could.
   pub(crate) fn len(&self) -> usize {
     let sign = if self.repr.negative() { u64::MAX } else { 0 };
     let mut limbs = (0..self.repr.limbs())
@@ -40,7 +40,9 @@ impl Number<'_> {
       .map(|i| (i, self.repr.limb(i) ^ sign));
     match limbs.find(|(_, limb)| *limb != 0) {
       // so many bits that are not the sign's, and one that is
-      Some((i, limb)) => 8 * i + (limb.ilog2() as usize + 1) / 8 + 1,
+      Some((i, limb)) => i
+        .saturating_mul(8)
+        .saturating_add((limb.ilog2() as usize + 1) / 8 + 1),
       None => usize::from(self.repr.negative()),
     }
   }
@@ -51,7 +53,7 @@ impl NumberBuf {
   /// sides.
   ///
   /// The digits are counted before any is read, so `max_digits` bounds the work, which grows with
-  /// its square, and the stack that a comparison takes: 1 MiB is enough for 65,535.
+  /// its square. After the point there are 65,535 at most, whatever it says.
   pub fn parse(text: &str, max_digits: u32) -> Result<Self, BadNumber> {
     Self::parse_in(text, max_digits, Global)
   }
@@ -76,6 +78,7 @@ impl<A: Allocator> NumberBuf<A> {
     if whole.is_empty() {
       return Err(BadNumber::Form);
     }
+    let scale = u16::try_from(part.len()).map_err(|_| BadNumber::Digits)?;
     if whole.len() + part.len() > max_digits as usize {
       return Err(BadNumber::Digits);
     }
@@ -97,10 +100,10 @@ impl<A: Allocator> NumberBuf<A> {
       }
     }
     big.mul_add(10u32.pow(n), chunk)?;
-    Ok(big.keep(part.len() as u32)?)
+    Ok(big.keep(scale)?)
   }
 
-  fn new_in(be: &[u8], scale: u32, alloc: A) -> Result<Self, OutOfMemory> {
+  fn new_in(be: &[u8], scale: u16, alloc: A) -> Result<Self, OutOfMemory> {
     let be = BytesMut::try_copy_from_slice_in(short(be), alloc).map_err(|_| OutOfMemory)?;
     Ok(Self { be, scale })
   }
@@ -115,12 +118,16 @@ impl<A: Allocator> NumberBuf<A> {
       return Self::new_in(&v.to_be_bytes(), n.scale, alloc);
     }
     // a sign and up to four limbs without a heap
-    let (limbs, mut short, mut long) = (n.repr.limbs(), [0; 33], Vec::new_in(alloc.clone()));
-    let be = match short.get_mut(..8 * limbs + 1) {
+    let (mut short, mut long) = ([0; 33], Vec::new_in(alloc.clone()));
+    // the limbs that only repeat the sign are left where they are
+    let limbs = n.len().div_ceil(8);
+    let len = limbs.checked_mul(8).and_then(|len| len.checked_add(1));
+    let len = len.ok_or(OutOfMemory)?;
+    let be = match short.get_mut(..len) {
       Some(be) => be,
       None => {
-        long.room(8 * limbs + 1)?;
-        long.resize(8 * limbs + 1, 0);
+        long.room(len)?;
+        long.resize(len, 0);
         &mut long[..]
       }
     };
@@ -177,7 +184,7 @@ impl<A: Allocator> fmt::Debug for NumberBuf<A> {
 pub enum BadNumber {
   /// Not plain decimal text.
   Form,
-  /// More digits than are read.
+  /// More digits than are read, or more after the point than a scale counts.
   Digits,
   /// No memory was left to read it in.
   OutOfMemory,
@@ -260,8 +267,8 @@ impl Number<'_> {
     // the short way, without a heap
     if let Some(v) = self.coefficient() {
       let (up, down) = (
-        10i128.checked_pow(to.saturating_sub(self.scale)),
-        10i128.checked_pow(self.scale.saturating_sub(to)),
+        10i128.checked_pow(to.saturating_sub(self.scale).into()),
+        10i128.checked_pow(self.scale.saturating_sub(to).into()),
       );
       if let (Some(up), Some(down)) = (up, down)
         && let Some(n) = v.checked_mul(up)
@@ -280,22 +287,27 @@ impl Number<'_> {
       return place(Number::int(0), Number::int(1), false);
     }
     if to > self.scale {
+      let k = u32::from(to - self.scale);
       // too large for the type before a digit is multiplied
-      if size - 1 + log2_of_power(to - self.scale) > bits as u64 + 1 {
+      if (size - 1).saturating_add(log2_of_power(k)) > bits as u64 + 1 {
         return Ok(outside());
       }
       let mut big = Big::of(&m, alloc.clone())?;
-      big.scale_up(to - self.scale)?;
+      big.scale_up(k)?;
       let kept = big.keep(0)?;
       return place(kept.as_number(), Number::int(0), false);
     }
-    let k = self.scale - to;
+    let k = u32::from(self.scale - to);
     if m.is_short_of(k) {
       let floor = if m.negative { -1 } else { 0 };
       return place(Number::int(floor), Number::int(floor + 1), true);
     }
+    // too large for the type before a digit is divided
+    if size > bits as u64 + log2_of_power(k) + 2 {
+      return Ok(outside());
+    }
     let mut big = Big::new(m.negative, alloc.clone());
-    big.digits.room(2 * m.limbs)?;
+    big.digits.room(m.limbs.saturating_mul(2))?;
     let whole = m.divide(k, &mut |q| {
       big.digits.push((q >> 32) as u32);
       big.digits.push(q as u32)
@@ -333,7 +345,7 @@ impl<A: Allocator> Big<A> {
 
   fn of(m: &Magnitude<'_>, alloc: A) -> Result<Self, OutOfMemory> {
     let mut big = Self::new(m.negative, alloc);
-    big.digits.room(2 * m.limbs)?;
+    big.digits.room(m.limbs.saturating_mul(2))?;
     big.digits.extend((0..m.limbs).flat_map(|i| {
       let l = m.limb(i);
       [l as u32, (l >> 32) as u32]
@@ -363,7 +375,7 @@ impl<A: Allocator> Big<A> {
     Ok(())
   }
 
-  fn keep(self, scale: u32) -> Result<NumberBuf<A>, OutOfMemory>
+  fn keep(self, scale: u16) -> Result<NumberBuf<A>, OutOfMemory>
   where
     A: Clone,
   {
