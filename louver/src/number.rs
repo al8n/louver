@@ -41,8 +41,7 @@ impl Limbs for u128 {
 
 /// `coefficient / 10^scale`, borrowed. Two are compared by value: 1.0 is 1.00.
 ///
-/// To compare two takes no heap, and at most 32 KiB of the stack up to the scale 65,535, the largest
-/// of a column. Beyond it two that are nearly level take half a byte for each digit of their scales.
+/// To compare two takes no heap, and at most 32 KiB of the stack.
 #[derive(Clone, Copy, View)]
 #[view(view = copy)]
 pub struct Number<'a> {
@@ -50,7 +49,7 @@ pub struct Number<'a> {
   repr: Repr<'a>,
   /// The digits after the point.
   #[view(get(const), with(const, rename = over, doc = "The same coefficient over `10^scale`."))]
-  scale: u32,
+  scale: u16,
 }
 
 #[derive(Clone, Copy)]
@@ -118,7 +117,7 @@ impl Repr<'_> {
 const DIGITS: u32 = 19;
 const BY: u64 = 10u64.pow(DIGITS);
 
-/// The largest scale of a column.
+/// The largest scale.
 const MOST_SCALE: u32 = u16::MAX as u32;
 
 /// How many remainders a division by `10^k` has.
@@ -213,9 +212,9 @@ impl<'a> Magnitude<'a> {
   /// Divides by `10^k` and hands the quotient over, its top limb first. Tells whether nothing was
   /// left.
   ///
-  /// No heap: what is left of each 19 digits lies on the stack, 28 KiB for the largest scale of a
-  /// column. Beyond that there is a frame of that size for each 65,550 digits, so whoever comes here
-  /// has asked first whether the bits decide.
+  /// No heap: what is left of each 19 digits lies on the stack, 28 KiB for the largest scale. Only
+  /// the digits that a type states can be more, up to 1,292,913,983: to tell a coefficient from
+  /// `10^digits` there is a frame of that size for each 65,550, where the bits alone do not decide.
   fn divide(&self, k: u32, each: &mut dyn FnMut(u64)) -> bool {
     match rests(k) {
       0..=8 => self.divide_on::<8>(k, each),
@@ -228,19 +227,14 @@ impl<'a> Magnitude<'a> {
   fn divide_on<const N: usize>(&self, k: u32, each: &mut dyn FnMut(u64)) -> bool {
     let mut rest = [0; N];
     let here = k.min(DIGITS * N as u32);
-    if here == k {
-      return self.divide_in(k, &mut rest, each);
-    }
-    let whole = self.divide(k - here, &mut |limb| each(step(limb, here, &mut rest)));
+    let mut one = |limb| each(step(limb, here, &mut rest));
+    let whole = if here == k {
+      (0..self.limbs).rev().for_each(|i| one(self.limb(i)));
+      true
+    } else {
+      self.divide(k - here, &mut one)
+    };
     whole && rest.iter().all(|r| *r == 0)
-  }
-
-  /// The same with the caller's room for what is left: `rests(k)` zeros at least.
-  fn divide_in(&self, k: u32, rest: &mut [u64], each: &mut dyn FnMut(u64)) -> bool {
-    for i in (0..self.limbs).rev() {
-      each(step(self.limb(i), k, rest))
-    }
-    rest.iter().all(|r| *r == 0)
   }
 
   /// This over `10^k`, against another as it is.
@@ -325,7 +319,7 @@ impl<'a> Number<'a> {
   /// The sign and the size of a whole number, up to 2^128 - 1.
   pub(crate) fn whole(&self) -> Result<(bool, u128), crate::BadValue> {
     let m = Magnitude::new(self.repr);
-    let scale = self.scale;
+    let scale = u32::from(self.scale);
     if m.bits() > 0 && (m.trailing_zeros() < scale as u64 || scale > 0 && m.is_short_of(scale)) {
       return Err(crate::BadValue::Finer);
     }
@@ -335,7 +329,7 @@ impl<'a> Number<'a> {
     }
     let (mut v, mut over) = (0u128, false);
     let whole = m.bits() == 0
-      || m.divide(self.scale, &mut |q| {
+      || m.divide(scale, &mut |q| {
         over |= v >> 64 != 0;
         v = (v << 64) | q as u128
       });
@@ -383,7 +377,7 @@ impl Ord for Number<'_> {
     if self.scale < other.scale {
       return other.cmp(self).reverse();
     }
-    let k = self.scale - other.scale;
+    let k = u32::from(self.scale - other.scale);
     if let (Repr::Small(a), Repr::Small(b)) = (self.repr, other.repr) {
       if k == 0 {
         return a.cmp(&b);

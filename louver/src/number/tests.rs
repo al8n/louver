@@ -84,10 +84,10 @@ fn a_number_has_one_answer_in_every_storage() {
 
 #[test]
 fn numbers_of_two_scales_compare_by_value() {
-  for (sa, sb) in (0..4u32).flat_map(|a| (0..6u32).map(move |b| (a, b))) {
+  for (sa, sb) in (0..4u16).flat_map(|a| (0..6u16).map(move |b| (a, b))) {
     for a in -40i128..=40 {
       for b in -1300i128..=1300 {
-        let want = (a * 10i128.pow(sb)).cmp(&(b * 10i128.pow(sa)));
+        let want = (a * 10i128.pow(sb.into())).cmp(&(b * 10i128.pow(sa.into())));
         assert_eq!(
           Number::int(a).over(sa).cmp(&Number::int(b).over(sb)),
           want,
@@ -97,13 +97,13 @@ fn numbers_of_two_scales_compare_by_value() {
     }
   }
   // no multiplication can overflow: a sign decides, or a size that the scale swallows
-  let scales = [0, 28, 38, 39, 400, u32::MAX];
+  let scales = [0, 28, 38, 39, 400, u16::MAX];
   for x in [i128::MIN, -1, 0, 1, i128::MAX] {
     for y in [i128::MIN, -1, 0, 1, i128::MAX] {
       for (i, &s) in scales.iter().enumerate() {
         for (j, &t) in scales.iter().enumerate() {
           // the size as a power of ten, near enough: MIN and MAX are 1.7e38
-          let size = |v: i128, s: u32| {
+          let size = |v: i128, s: u16| {
             if v == 0 {
               i64::MIN
             } else {

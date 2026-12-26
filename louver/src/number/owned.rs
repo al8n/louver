@@ -1,4 +1,4 @@
-use super::{MOST_SCALE, Magnitude, Number, log2_of_power, rests};
+use super::{Magnitude, Number, log2_of_power};
 use crate::{Holds, OutOfMemory, memory::Room};
 use core::{cmp::Ordering, fmt};
 use packvec::BytesMut;
@@ -15,7 +15,7 @@ mod tests;
 pub struct NumberBuf<A: Allocator = Global> {
   /// The shortest two's complement, big-endian. Zero has no byte.
   be: BytesMut<A>,
-  scale: u32,
+  scale: u16,
 }
 
 /// The shortest two's complement of that number.
@@ -53,7 +53,7 @@ impl NumberBuf {
   /// sides.
   ///
   /// The digits are counted before any is read, so `max_digits` bounds the work, which grows with
-  /// its square.
+  /// its square. After the point there are 65,535 at most, whatever it says.
   pub fn parse(text: &str, max_digits: u32) -> Result<Self, BadNumber> {
     Self::parse_in(text, max_digits, Global)
   }
@@ -78,6 +78,7 @@ impl<A: Allocator> NumberBuf<A> {
     if whole.is_empty() {
       return Err(BadNumber::Form);
     }
+    let scale = u16::try_from(part.len()).map_err(|_| BadNumber::Digits)?;
     if whole.len() + part.len() > max_digits as usize {
       return Err(BadNumber::Digits);
     }
@@ -99,10 +100,10 @@ impl<A: Allocator> NumberBuf<A> {
       }
     }
     big.mul_add(10u32.pow(n), chunk)?;
-    Ok(big.keep(part.len() as u32)?)
+    Ok(big.keep(scale)?)
   }
 
-  fn new_in(be: &[u8], scale: u32, alloc: A) -> Result<Self, OutOfMemory> {
+  fn new_in(be: &[u8], scale: u16, alloc: A) -> Result<Self, OutOfMemory> {
     let be = BytesMut::try_copy_from_slice_in(short(be), alloc).map_err(|_| OutOfMemory)?;
     Ok(Self { be, scale })
   }
@@ -183,7 +184,7 @@ impl<A: Allocator> fmt::Debug for NumberBuf<A> {
 pub enum BadNumber {
   /// Not plain decimal text.
   Form,
-  /// More digits than are read.
+  /// More digits than are read, or more after the point than a scale counts.
   Digits,
   /// No memory was left to read it in.
   OutOfMemory,
@@ -266,8 +267,8 @@ impl Number<'_> {
     // the short way, without a heap
     if let Some(v) = self.coefficient() {
       let (up, down) = (
-        10i128.checked_pow(to.saturating_sub(self.scale)),
-        10i128.checked_pow(self.scale.saturating_sub(to)),
+        10i128.checked_pow(to.saturating_sub(self.scale).into()),
+        10i128.checked_pow(self.scale.saturating_sub(to).into()),
       );
       if let (Some(up), Some(down)) = (up, down)
         && let Some(n) = v.checked_mul(up)
@@ -286,16 +287,17 @@ impl Number<'_> {
       return place(Number::int(0), Number::int(1), false);
     }
     if to > self.scale {
+      let k = u32::from(to - self.scale);
       // too large for the type before a digit is multiplied
-      if (size - 1).saturating_add(log2_of_power(to - self.scale)) > bits as u64 + 1 {
+      if (size - 1).saturating_add(log2_of_power(k)) > bits as u64 + 1 {
         return Ok(outside());
       }
       let mut big = Big::of(&m, alloc.clone())?;
-      big.scale_up(to - self.scale)?;
+      big.scale_up(k)?;
       let kept = big.keep(0)?;
       return place(kept.as_number(), Number::int(0), false);
     }
-    let k = self.scale - to;
+    let k = u32::from(self.scale - to);
     if m.is_short_of(k) {
       let floor = if m.negative { -1 } else { 0 };
       return place(Number::int(floor), Number::int(floor + 1), true);
@@ -306,18 +308,10 @@ impl Number<'_> {
     }
     let mut big = Big::new(m.negative, alloc.clone());
     big.digits.room(m.limbs.saturating_mul(2))?;
-    let mut each = |q: u64| {
+    let whole = m.divide(k, &mut |q| {
       big.digits.push((q >> 32) as u32);
       big.digits.push(q as u32)
-    };
-    let whole = if k > MOST_SCALE {
-      let mut rest = Vec::new_in(alloc.clone());
-      rest.room(rests(k))?;
-      rest.resize(rests(k), 0);
-      m.divide_in(k, &mut rest, &mut each)
-    } else {
-      m.divide(k, &mut each)
-    };
+    });
     big.digits.reverse();
     // the floor is the quotient; below zero with a rest, one less
     let mut next = Big::new(big.negative, alloc.clone());
@@ -381,7 +375,7 @@ impl<A: Allocator> Big<A> {
     Ok(())
   }
 
-  fn keep(self, scale: u32) -> Result<NumberBuf<A>, OutOfMemory>
+  fn keep(self, scale: u16) -> Result<NumberBuf<A>, OutOfMemory>
   where
     A: Clone,
   {

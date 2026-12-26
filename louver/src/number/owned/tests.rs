@@ -21,12 +21,12 @@ fn an_operand_is_fitted_and_never_rounded() {
     .chain([(Holds::flags(5), 0, 200)]);
   for (of, lo, hi) in types {
     let s = of.scale();
-    for t in 0..4u32 {
+    for t in 0..4u16 {
       for v in -150i128..=150 {
         let fit = Number::int(v).over(t).fit(of).unwrap();
         for x in lo..=hi {
           // x / 10^s against v / 10^t
-          let want = (x * 10i128.pow(t)).cmp(&(v * 10i128.pow(s)));
+          let want = (x * 10i128.pow(t.into())).cmp(&(v * 10i128.pow(s.into())));
           let at = |b: &NumberBuf| {
             assert_eq!(b.as_number().scale(), s);
             x.cmp(&b.as_number().coefficient().unwrap())
@@ -235,11 +235,11 @@ fn a_decimal_is_fitted_at_the_ends_of_its_bytes() {
     at("0.33", Holds::UNSTATED),
     Fit::Exact(NumberBuf::parse("0.33", 9).unwrap())
   );
-  // a scale of four billion digits costs nothing
+  // the largest scale costs nothing
   assert_eq!(
     [
-      Number::int(1).over(u32::MAX).fit(price).unwrap(),
-      Number::int(-1).over(u32::MAX).fit(price).unwrap(),
+      Number::int(1).over(u16::MAX).fit(price).unwrap(),
+      Number::int(-1).over(u16::MAX).fit(price).unwrap(),
       Number::int(7).fit(Holds::decimal(20, 65_535)).unwrap()
     ],
     [

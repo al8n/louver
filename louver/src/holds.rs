@@ -66,22 +66,20 @@ impl Holds {
 
   /// A decimal of `digits` in all, `scale` of them after the point. It never equals an integer's,
   /// at scale 0 neither.
-  pub const fn decimal(digits: u32, scale: u32) -> Self {
+  ///
+  /// A coefficient that has as many bits as `10^digits` is told from it by a division, on the stack:
+  /// 28 KiB at most for each 65,550 digits.
+  pub const fn decimal(digits: u32, scale: u16) -> Self {
     assert!(
       log2_of_power(digits) + 2 <= u32::MAX as u64 - 7,
       "a decimal's coefficient has at most 2^32 - 8 bits"
     );
-    Self::of_scale(Some(digits), scale)
+    Self(HoldsForm::Decimal(DecimalForm::new(Some(digits), scale)))
   }
 
   /// A decimal that states no digits: its coefficient has 128 bits.
-  pub const fn decimal_i128(scale: u32) -> Self {
-    Self::of_scale(None, scale)
-  }
-
-  const fn of_scale(digits: Option<u32>, scale: u32) -> Self {
-    assert!(scale <= 65_535, "a decimal's scale has at most 16 bits");
-    Self(HoldsForm::Decimal(DecimalForm::new(digits, scale as u16)))
+  pub const fn decimal_i128(scale: u16) -> Self {
+    Self(HoldsForm::Decimal(DecimalForm::new(None, scale)))
   }
 
   /// A set of flags, by its declared bits.
@@ -124,9 +122,9 @@ impl Holds {
   }
 
   /// The digits after the point.
-  pub const fn scale(self) -> u32 {
+  pub const fn scale(self) -> u16 {
     match self.0 {
-      HoldsForm::Decimal(DecimalForm { scale, .. }) => scale as u32,
+      HoldsForm::Decimal(DecimalForm { scale, .. }) => scale,
       _ => 0,
     }
   }

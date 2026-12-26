@@ -336,7 +336,7 @@ pub(crate) fn stored_as(d: &Dec, f: &mut dyn FnMut(&str, Number<'_>)) {
       };
       c.cmp(&lo).is_ge() && c.cmp(&hi).is_le()
     },
-    d.scale as u32,
+    u16::try_from(d.scale).unwrap(),
   );
   if within(true, 128) {
     f(
@@ -414,7 +414,7 @@ pub(crate) const ONE_OF_EACH: [ValueRef<'static>; 6] = [
   ValueRef::Time(Nanos::new(1)),
 ];
 
-pub(crate) fn n(v: i128, scale: u32) -> ValueRef<'static> {
+pub(crate) fn n(v: i128, scale: u16) -> ValueRef<'static> {
   ValueRef::Number(Number::int(v).over(scale))
 }
 

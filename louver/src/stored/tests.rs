@@ -9,8 +9,8 @@ fn holds(word: &str) -> Holds {
   match (name, &*a) {
     ("unsigned", [n]) => Holds::unsigned(*n),
     ("signed", [n]) => Holds::signed(*n),
-    ("decimal", [p, s]) => Holds::decimal(*p, *s),
-    ("decimal_i128", [s]) => Holds::decimal_i128(*s),
+    ("decimal", [p, s]) => Holds::decimal(*p, u16::try_from(*s).unwrap()),
+    ("decimal_i128", [s]) => Holds::decimal_i128(u16::try_from(*s).unwrap()),
     _ => panic!("{word}"),
   }
 }
@@ -186,7 +186,7 @@ fn bytes_sort_like_the_numbers() {
 #[test]
 fn reading_refuses_what_writing_never_made() {
   // every coefficient of a few digits, read as every other type of a few digits
-  let types: Vec<(u32, u32)> = (1..=4).flat_map(|p| [0, 2, 300].map(|s| (p, s))).collect();
+  let types: Vec<(u32, u16)> = (1..=4).flat_map(|p| [0, 2, 300].map(|s| (p, s))).collect();
   for &(p, s) in &types {
     let of = Holds::decimal(p, s);
     let (most, width) = (10i128.pow(p) - 1, stored::len(of).unwrap());
@@ -208,7 +208,7 @@ fn reading_refuses_what_writing_never_made() {
         "nothing is written on an error"
       );
       // what another writer put beyond the digits
-      out[..2].copy_from_slice(&(s as u16).to_be_bytes());
+      out[..2].copy_from_slice(&s.to_be_bytes());
       let body = ((v as i16) as u16 ^ if width == 3 { 0x80 } else { 0x8000 }).to_be_bytes();
       out[2..width].copy_from_slice(&body[4 - width..]);
       for &(q, t) in &types {
@@ -275,7 +275,7 @@ fn reading_refuses_what_writing_never_made() {
   // the first number beyond 20 digits, and beyond 39, where a coefficient is wider than 128 bits
   heap! {
     use std::format;
-    let beyond = |digits: u32, scale: u32, text: &str| {
+    let beyond = |digits: u32, scale: u16, text: &str| {
       let (of, n) = (Holds::decimal(digits, scale), NumberBuf::parse(text, 99).unwrap());
       stored::write(n.as_number().over(scale), of, &mut [0; 40])
     };

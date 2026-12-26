@@ -2,7 +2,7 @@
 //! what must not allocate.
 //!
 //! case_a_64th_flag: E0080, "a set of flags has at most 63 bits"
-//! case_a_scale_of_17_bits: E0080, "a decimal's scale has at most 16 bits"
+//! case_a_scale_of_17_bits: "literal out of range for `u16`"
 //! case_too_many_digits: E0080, "a decimal's coefficient has at most 2^32 - 8 bits"
 //! case_longer_than_its_type: E0080, "`max` is above what the member's type allows"
 //! case_longer_than_its_one_length: E0080, "`max` is above what the member's type allows"
@@ -402,12 +402,12 @@ impl Limbs for Long {
   }
 }
 
-/// The size of a number decides, or its last bits do, wherever they can.
+/// The size of a number decides, or its last bits do, wherever they can. Else it is divided.
 #[test]
-fn a_scale_beyond_every_column_does_not_reach_the_stack() {
+fn a_number_of_32_mib_does_not_reach_the_stack() {
   let body = || {
     let (odd, even) = (Long(1 << 22, u64::MAX), Long(1 << 22, 0));
-    let of = [&odd, &even].map(|n| Number::wide(n).over(64_000_000));
+    let of = [&odd, &even].map(|n| Number::wide(n).over(65_535));
     assert_eq!(of.map(|n| n.integer()), [None, None]);
     let read = of.map(|n| u128::lift(ValueRef::Number(n)));
     assert_eq!(read, [Err(BadValue::Finer), Err(BadValue::Range)]);
@@ -415,13 +415,41 @@ fn a_scale_beyond_every_column_does_not_reach_the_stack() {
     assert!(of.iter().all(|n| Number::int(1) < *n));
     let fit = of.map(|n| n.fit(Holds::signed(64)).unwrap());
     assert_eq!(fit, [Fit::Above, Fit::Above]);
-    // 2^332224 over 10^100000, about 5e8: the rests lie on the heap
-    let near = Long(5_192, 0);
-    let fit = Number::wide(&near).over(100_000).fit(Holds::signed(64));
+    // 2^217728 over 10^65535, about 2^25
+    let near = Long(3_403, 0);
+    let fit = Number::wide(&near).over(65_535).fit(Holds::signed(64));
     assert!(matches!(fit, Ok(Fit::Between(_))), "{fit:?}");
   };
   let small = std::thread::Builder::new().stack_size(128 << 10);
   small.spawn(body).unwrap().join().unwrap()
+}
+
+/// A scale is counted in 16 bits, and the digits of a whole number are not.
+#[test]
+fn digits_after_the_point_are_no_more_than_a_scale_counts() {
+  let read = |whole: usize, part: usize| {
+    let text = format!("{}.{}", "1".repeat(whole), "1".repeat(part));
+    NumberBuf::parse(&text, u32::MAX).map(|n| n.as_number().scale())
+  };
+  assert_eq!(read(1, 65_535), Ok(65_535));
+  assert_eq!(read(1, 65_536), Err(BadNumber::Digits));
+  assert_eq!(read(65_536, 1), Ok(1));
+}
+
+/// A type may state more digits than a scale counts.
+#[test]
+fn a_coefficient_is_held_to_its_digits_however_many() {
+  let of = Holds::decimal(65_551, 0);
+  let mut out = vec![0; stored::len(of).unwrap()];
+  let mut write = |text: &str| {
+    let n = NumberBuf::parse(text, 70_000).unwrap();
+    stored::write(n.as_number(), of, &mut out).map(drop)
+  };
+  assert_eq!(write(&"9".repeat(65_551)), Ok(()));
+  assert_eq!(
+    write(&format!("1{}", "0".repeat(65_551))),
+    Err(stored::StoredError::Range)
+  );
 }
 
 /// A power of ten and its neighbours, where only the whole division can tell them apart.
@@ -429,7 +457,7 @@ fn a_scale_beyond_every_column_does_not_reach_the_stack() {
 fn a_number_beside_a_power_of_ten_is_told_from_it() {
   let body = || {
     let one = Number::int(1);
-    for k in [19, 152, 153, 2_432, 2_433, 65_535, 65_551] {
+    for k in [19, 152, 153, 2_432, 2_433, 65_535] {
       let zeros = "0".repeat(k - 1);
       let texts = [
         "9".repeat(k),
@@ -438,7 +466,7 @@ fn a_number_beside_a_power_of_ten_is_told_from_it() {
         format!("11{zeros}"),
       ];
       let of = texts.map(|text| NumberBuf::parse(&text, 70_000).unwrap());
-      let of = of.each_ref().map(|n| n.as_number().over(k as u32));
+      let of = of.each_ref().map(|n| n.as_number().over(k as u16));
       let order = [
         Ordering::Less,
         Ordering::Equal,
