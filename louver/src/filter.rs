@@ -109,6 +109,16 @@ impl Over {
       Self::Memory => other,
     }
   }
+
+  /// One value has several parts: where the memory ends at the first, the next is measured
+  /// nevertheless.
+  fn both(first: Result<(), Self>, next: impl FnOnce() -> Result<(), Self>) -> Result<(), Self> {
+    match first {
+      Ok(()) => next(),
+      Err(Self::Limit(_)) => first,
+      Err(Self::Memory) => next().and(first),
+    }
+  }
 }
 
 /// It is asked before the memory for what it may forbid.
@@ -118,6 +128,17 @@ pub(crate) fn cap(n: usize, limit: Limit) -> Result<(), Over> {
   } else {
     Ok(())
   }
+}
+
+/// How many bytes that has, if it may be an operand. It is asked before the value is copied, and
+/// before it is compared with another: both are work that grows with it.
+pub(crate) fn measured(v: ValueRef<'_>) -> Result<usize, Over> {
+  let len = Operand::len_of(v);
+  if let ValueRef::Number(_) = v {
+    cap(len, Limit::NumberBytes)?
+  }
+  cap(len, Limit::OperandBytes)?;
+  Ok(len)
 }
 
 /// A filter without its entity, or why it was not made: then nothing of it is left, for whoever
@@ -170,17 +191,12 @@ impl<A: Allocator + Clone> Made<A> {
     cap(len, Limit::OperandBytes)?;
     cap(self.bytes + len, Limit::Bytes)?;
     cap(self.operands.len() + 1, Limit::Operands)?;
-    self.operands.give(make()?)?;
     self.bytes += len;
-    Ok(())
+    Ok(self.operands.give(make()?)?)
   }
 
   fn keep(&mut self, v: ValueRef<'_>, folded: bool) -> Result<(), Over> {
-    let len = Operand::len_of(v);
-    if let ValueRef::Number(_) = v {
-      cap(len, Limit::NumberBytes)?
-    }
-    let alloc = self.alloc();
+    let (len, alloc) = (measured(v)?, self.alloc());
     self.put(len, || {
       let mut v = Operand::keep(v, &alloc)?;
       if folded && let Operand::Text(v) = &mut v {
@@ -206,19 +222,17 @@ impl<A: Allocator + Clone> Made<A> {
     let mut given = Ok(());
     let fits = leaves(of, Steps::NONE, &mut |at, m| {
       let v = Cell::Row(whole).at(at);
-      if given.is_ok() {
-        given = match v {
-          Cell::Value(v) => match m.lacks_form(v) {
-            None => self.keep(v, false),
-            Some(of) => self.put(0, || {
-              Ok(Given::Unstorable(UnstorableGiven { of, number: None }))
-            }),
-          },
-          Cell::Row(_) => self.put(0, || Ok(Given::Inside)),
-          Cell::Null | Cell::List => self.put(0, || Ok(Given::Null)),
-        }
-      }
-      given.is_ok() && matches!(v, Cell::Row(_))
+      given = Over::both(given, || match v {
+        Cell::Value(v) => match m.lacks_form(v) {
+          None => self.keep(v, false),
+          Some(of) => self.put(0, || {
+            Ok(Given::Unstorable(UnstorableGiven { of, number: None }))
+          }),
+        },
+        Cell::Row(_) => self.put(0, || Ok(Given::Inside)),
+        Cell::Null | Cell::List => self.put(0, || Ok(Given::Null)),
+      });
+      !matches!(given, Err(Over::Limit(_))) && matches!(v, Cell::Row(_))
     });
     if !fits {
       return Err(Over::Limit(Limit::Steps));
@@ -226,7 +240,8 @@ impl<A: Allocator + Clone> Made<A> {
     given
   }
 
-  /// Adds the nodes of another; those of a group of this sort stand for the group.
+  /// Adds the nodes of another; those of a group of this sort stand for the group. One node more
+  /// closes the group that is made, and is counted here, before there is memory for these.
   fn take(&mut self, more: RawFilter<A>, any: bool) -> Result<(), Over> {
     let mut more = more.0?;
     more.nodes.pop_if(|last| match last {
@@ -235,7 +250,7 @@ impl<A: Allocator + Clone> Made<A> {
       _ => false,
     });
     let (before, bytes) = (self.operands.len(), self.bytes + more.bytes);
-    cap(self.nodes.len() + more.nodes.len(), Limit::Nodes)?;
+    cap(self.nodes.len() + more.nodes.len() + 1, Limit::Nodes)?;
     cap(before + more.operands.len(), Limit::Operands)?;
     cap(bytes, Limit::Bytes)?;
     if before > 0 {
@@ -380,12 +395,13 @@ impl<A: Allocator + Clone> RawFilter<A> {
       ..TestSaid::new(on, Op::Range)
     };
     Self::test(test, alloc, |out| {
+      let mut given = Ok(());
       for v in [low, high] {
         if let Bound::Included(v) | Bound::Excluded(v) = v {
-          out.give::<K>(v, false)?
+          given = Over::both(given, || out.give::<K>(v, false))
         }
       }
-      Ok(())
+      given
     })
   }
 

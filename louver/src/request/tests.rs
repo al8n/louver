@@ -555,3 +555,17 @@ fn a_request_says_a_limit_before_the_memory() {
   let keys = Request::<User>::by_ids(core::iter::repeat(&7)).filter(one());
   assert_eq!(why(keys), Rejection::over(Limit::Items));
 }
+
+/// Wherever the memory ends in a key, what is wrong with a later part of it is said.
+#[test]
+fn a_later_part_of_a_key_is_looked_at_without_memory() {
+  let (long, memory) = (Rejection::over(Limit::OperandBytes), Rejection::OutOfMemory);
+  assert_eq!(also(Err(memory), || Err(long)), Err(long));
+  assert_eq!(also(Err(memory), || Ok(true)), Err(memory));
+  assert_eq!(also(Err(memory), || Err(memory)), Err(memory));
+  assert_eq!(also(Ok(true), || Err(memory)), Err(memory));
+  // nothing is said of what comes after a limit, or after a null
+  for said in [Err(long), Ok(false)] {
+    assert_eq!(also(said, || unreachable!()), said)
+  }
+}

@@ -925,6 +925,61 @@ fn a_limit_is_said_before_the_memory() {
   });
 }
 
+/// A filter is closed by a node of its own, which is counted with those inside.
+#[test]
+fn the_last_node_is_counted_before_the_memory() {
+  let half = Limit::Nodes.cap() as i64 / 2;
+  let group = || Filter::all((0..half).map(|n| Issue::ID.eq(n)));
+  let (one, two) = (group(), group());
+  refused(Limit::Nodes, || one.and(two));
+}
+
+#[test]
+fn a_page_that_is_too_long_is_said_before_the_memory() {
+  let token = "t".repeat(1 << 10);
+  let most = Limit::PageSize.cap();
+  let made = Request::<Issue>::list();
+  for take in [Take::first(most + 1), Take::last(most + 1)] {
+    let copy = made.clone();
+    refused(Limit::PageSize, || copy.take(take.after(&token)));
+  }
+  let fits = format!("{:?}", made.take(Take::first(most)));
+  assert!(fits.contains("size: Some(10000)"), "{fits}");
+}
+
+/// A value of several parts is one value: each part is measured, wherever the memory ends.
+#[test]
+fn each_part_of_a_value_is_measured_whatever_the_memory() {
+  let long = Text("t".repeat(Limit::OperandBytes.cap() as usize + 1).leak());
+  let of = |room| Shift {
+    start: 1,
+    end: None,
+    room,
+  };
+  over(Limit::OperandBytes, || Seat::SHIFT.eq(of(long)));
+  over(Limit::OperandBytes, || Issue::TITLE.in_range(LONG..long));
+}
+
+/// The members of the key are asked for, and nothing else before it is measured.
+#[test]
+fn a_single_key_is_measured_before_its_room() {
+  let long = Text("t".repeat(Limit::OperandBytes.cap() as usize + 1).leak());
+  let seat = |room| Seat {
+    room,
+    no: 1,
+    shift: DAY,
+  };
+  let makes: [&dyn Fn() -> Request<Seat>; 2] = [&|| Request::by_id(&(long, 1)), &|| {
+    Request::by_rows([&seat(long)])
+  }];
+  for make in makes {
+    let few = Metered::granting(1);
+    let said = format!("{:?}", Heap::metered(&few, make));
+    assert!(said.contains("which: OperandBytes,"), "{said}");
+    assert_eq!(few.refused(), 0)
+  }
+}
+
 /// Limbs on top that only repeat the sign ask for no room.
 #[test]
 fn a_number_takes_room_for_its_value_alone() {
