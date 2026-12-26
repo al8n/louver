@@ -1145,3 +1145,36 @@ fn no_depth_of_a_filter_reaches_the_stack() {
   let small = thread::Builder::new().stack_size(64 << 10);
   small.spawn(body).unwrap().join().unwrap()
 }
+
+/// What an iterator gives after its end is not looked at.
+#[test]
+fn a_group_ends_with_its_first_none() {
+  let late = |f: Filter<Issue>| {
+    let mut each = [None, Some(f), None].into_iter();
+    core::iter::from_fn(move || each.next().flatten())
+  };
+  let issue = Issue::default();
+  assert_eq!(
+    says(&Filter::any(late(Filter::always())), &issue),
+    Some(false)
+  );
+  assert_eq!(
+    says(&Filter::all(late(Filter::never())), &issue),
+    Some(true)
+  );
+}
+
+/// Those that leave no node in the group are filters nevertheless.
+#[test]
+fn a_group_counts_the_filters_that_it_is_given() {
+  let n = Limit::Nodes.cap() as usize;
+  let always = || Filter::<Issue>::always();
+  let few = Filter::all(core::iter::repeat_with(always).take(n));
+  assert_eq!(made(&few).nodes.len(), 1);
+  let over = Some(Over::Limit(Limit::Nodes));
+  // so many and no more: an end would come, much later
+  let many = core::iter::repeat_with(always).take(10 * n);
+  assert_eq!(why(&Filter::all(many)), over);
+  let many = core::iter::repeat_with(Filter::<Issue>::never).take(10 * n);
+  assert_eq!(why(&Filter::any(many)), over);
+}

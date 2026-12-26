@@ -444,14 +444,20 @@ impl<A: Allocator + Clone> RawFilter<A> {
   }
 
   fn group(of: impl IntoIterator<Item = Self>, any: bool, alloc: A) -> Self {
-    let mut of = of.into_iter();
+    let mut of = of.into_iter().fuse();
     let (first, second) = match (of.next(), of.next()) {
       (Some(one), None) => return one,
       two => two,
     };
     let mut of = first.into_iter().chain(second).chain(of);
     Self::made(alloc, |out| {
-      match of.try_for_each(|f| out.take(f, any)) {
+      // one that leaves no node here is counted too, or a list of such had no end
+      let mut n = 0;
+      match of.try_for_each(|f| {
+        n += 1;
+        cap(n, Limit::Nodes)?;
+        out.take(f, any)
+      }) {
         // another may hold a limit, and of two reasons that one is said. So the word does not
         // follow from the order of the filters. The cap on nodes ends the search
         Err(Over::Memory) => {
@@ -643,12 +649,13 @@ impl<E> Filter<E> {
     Self::never_in(Global)
   }
 
-  /// Every one of these. None of them: every row.
+  /// Every one of these. None of them: every row. More than the cap of [`Limit::Nodes`] are refused,
+  /// and of those that are too many one is read.
   pub fn all(of: impl IntoIterator<Item = Self>) -> Self {
     Self::all_in(of, Global)
   }
 
-  /// One of these at least. None of them: no row.
+  /// One of these at least. None of them: no row. No more of them than for [`all`](Self::all).
   pub fn any(of: impl IntoIterator<Item = Self>) -> Self {
     Self::any_in(of, Global)
   }
