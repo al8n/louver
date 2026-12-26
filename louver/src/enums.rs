@@ -129,8 +129,11 @@ impl EnumMeta {
     self.meant(v, false)
   }
 
-  /// What an input means: by its name too, and that in any ASCII case, unless a catch-all could
-  /// hold it.
+  /// What an input means: by its name too, and that in any ASCII case.
+  ///
+  /// Where a catch-all holds names it is read exactly: `Done` is a name of its own there, and were it
+  /// read as `done`, no input could reach the rows that hold `Done`. A catch-all of numbers holds no
+  /// name, so nothing else can be meant.
   pub fn read<'a>(&'static self, v: ValueRef<'a>) -> Result<Meant<'a>, BadValue> {
     self.meant(v, true)
   }
@@ -144,7 +147,7 @@ impl EnumMeta {
           self
             .values
             .iter()
-            .position(|v| wide && !self.open && v.name.eq_ignore_ascii_case(name))
+            .position(|v| wide && !self.free && v.name.eq_ignore_ascii_case(name))
         };
         match exact.or_else(folded) {
           Some(i) => Ok(Meant::Value(i)),
