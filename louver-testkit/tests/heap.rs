@@ -924,3 +924,32 @@ fn a_limit_is_said_before_the_memory() {
     Request::<Issue>::list().take(Take::last(1).before(&token))
   });
 }
+
+/// Limbs on top that only repeat the sign ask for no room.
+#[test]
+fn a_number_takes_room_for_its_value_alone() {
+  struct Low;
+
+  impl Limbs for Low {
+    fn negative(&self) -> bool {
+      false
+    }
+
+    fn limbs(&self) -> usize {
+      1 << 20
+    }
+
+    fn limb(&self, i: usize) -> u64 {
+      if i < 3 { 7 } else { 0 }
+    }
+  }
+
+  let small = Metered::up_to(1 << 10);
+  let made = Heap::metered(&small, || {
+    let n = Number::wide(&Low);
+    let cut = n.over(9).fit(Holds::signed(256));
+    (NumberBuf::try_from(n), cut)
+  });
+  assert!(matches!(made, (Ok(_), Ok(Fit::Between(_)))), "{made:?}");
+  assert_eq!(small.refused(), 0);
+}

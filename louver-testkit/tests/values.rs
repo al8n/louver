@@ -29,6 +29,7 @@ use louver::{enums::*, kind, ops, *};
 use std::{
   alloc::{GlobalAlloc, Layout, System},
   cell::Cell,
+  cmp::Ordering,
 };
 
 const FLAGS: Holds = Holds::flags(1 << 62);
@@ -382,4 +383,84 @@ fn a_small_stack_is_enough_for_the_largest_scale() {
     .join()
     .unwrap();
   assert_eq!(n, (true, true));
+}
+
+/// A number whose limbs are all the same but for the top one, which is 1.
+struct Long(usize, u64);
+
+impl Limbs for Long {
+  fn negative(&self) -> bool {
+    false
+  }
+
+  fn limbs(&self) -> usize {
+    self.0
+  }
+
+  fn limb(&self, i: usize) -> u64 {
+    if i + 1 == self.0 { 1 } else { self.1 }
+  }
+}
+
+/// The size of a number decides, or its last bits do, wherever they can.
+#[test]
+fn a_scale_beyond_every_column_does_not_reach_the_stack() {
+  let body = || {
+    let (odd, even) = (Long(1 << 22, u64::MAX), Long(1 << 22, 0));
+    let of = [&odd, &even].map(|n| Number::wide(n).over(64_000_000));
+    assert_eq!(of.map(|n| n.integer()), [None, None]);
+    let read = of.map(|n| u128::lift(ValueRef::Number(n)));
+    assert_eq!(read, [Err(BadValue::Finer), Err(BadValue::Range)]);
+    assert!(of.iter().all(|n| *n > Number::int(i128::MAX)));
+    assert!(of.iter().all(|n| Number::int(1) < *n));
+    let fit = of.map(|n| n.fit(Holds::signed(64)).unwrap());
+    assert_eq!(fit, [Fit::Above, Fit::Above]);
+    // 2^332224 over 10^100000, about 5e8: the rests lie on the heap
+    let near = Long(5_192, 0);
+    let fit = Number::wide(&near).over(100_000).fit(Holds::signed(64));
+    assert!(matches!(fit, Ok(Fit::Between(_))), "{fit:?}");
+  };
+  let small = std::thread::Builder::new().stack_size(128 << 10);
+  small.spawn(body).unwrap().join().unwrap()
+}
+
+/// A power of ten and its neighbours, where only the whole division can tell them apart.
+#[test]
+fn a_number_beside_a_power_of_ten_is_told_from_it() {
+  let body = || {
+    let one = Number::int(1);
+    for k in [19, 152, 153, 2_432, 2_433, 65_535, 65_551] {
+      let zeros = "0".repeat(k - 1);
+      let texts = [
+        "9".repeat(k),
+        format!("1{zeros}0"),
+        format!("1{zeros}1"),
+        format!("11{zeros}"),
+      ];
+      let of = texts.map(|text| NumberBuf::parse(&text, 70_000).unwrap());
+      let of = of.each_ref().map(|n| n.as_number().over(k as u32));
+      let order = [
+        Ordering::Less,
+        Ordering::Equal,
+        Ordering::Greater,
+        Ordering::Greater,
+      ];
+      assert_eq!(of.map(|n| n.cmp(&one)), order, "{k}");
+      assert_eq!(of.map(|n| n.integer()), [None, Some(1), None, None], "{k}");
+      let is_one = |n: Number<'_>| match n.fit(Holds::unsigned(8)).unwrap() {
+        Fit::Exact(n) => (true, n.as_number().integer()),
+        Fit::Between(n) => (false, n.as_number().integer()),
+        _ => unreachable!(),
+      };
+      let fits = [
+        (false, Some(0)),
+        (true, Some(1)),
+        (false, Some(1)),
+        (false, Some(1)),
+      ];
+      assert_eq!(of.map(is_one), fits, "{k}");
+    }
+  };
+  let small = std::thread::Builder::new().stack_size(128 << 10);
+  small.spawn(body).unwrap().join().unwrap()
 }

@@ -1,5 +1,5 @@
 use crate::{fixture::*, *};
-use std::format;
+use std::{alloc::Global, format};
 
 #[test]
 fn an_operand_is_fitted_and_never_rounded() {
@@ -387,4 +387,42 @@ fn a_text_is_read_as_it_is_written() {
     .text(),
     "9".repeat(2466)
   );
+}
+
+/// As many limbs as it says, each the same, and none of them kept.
+struct Said(usize, u64);
+
+impl Limbs for Said {
+  fn negative(&self) -> bool {
+    false
+  }
+
+  fn limbs(&self) -> usize {
+    self.0
+  }
+
+  fn limb(&self, _: usize) -> u64 {
+    self.1
+  }
+}
+
+/// It never becomes a shorter one, and nothing is counted past the end of a `usize`.
+#[test]
+fn a_number_that_no_memory_holds_has_a_size_nevertheless() {
+  for limbs in [
+    usize::MAX / 8,
+    usize::MAX / 8 + 2,
+    usize::MAX / 2 + 1,
+    usize::MAX,
+  ] {
+    let of = Said(limbs, u64::MAX);
+    let n = Number::wide(&of);
+    assert!(n.len() > usize::MAX / 2, "{limbs}");
+    assert!(matches!(NumberBuf::copy_in(n, Global), Err(OutOfMemory)));
+    assert!(n > Number::int(1) && n.over(1) > Number::int(1));
+    for holds in [Holds::signed(8), Holds::decimal(20, 8)] {
+      assert!(matches!(n.over(1).fit(holds), Ok(Fit::Above)));
+      assert!(matches!(n.over(20).fit(holds), Ok(Fit::Above)))
+    }
+  }
 }
