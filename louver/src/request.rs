@@ -599,7 +599,7 @@ impl<E: Entity> Request<E> {
   }
 
   /// The rows to which a relation leads from these: each once, and none for a key with a null in
-  /// it.
+  /// it. The rows must end: any number of them may name one, so all are read.
   pub fn targets<'a, S: Members, M>(
     relation: Link<S, E, M>,
     rows: impl IntoIterator<Item = &'a (impl Row<Of = S> + 'a)>,
@@ -673,7 +673,8 @@ impl<E: Entity, A: Allocator + Clone> Request<E, A> {
   }
 
   /// The rows to which a relation leads from these, asked for in that memory: each once, and none
-  /// for a key with a null in it. The rows lie where they lie.
+  /// for a key with a null in it. The rows lie where they lie, and must end, as for
+  /// [`targets`](Request::targets).
   pub fn targets_in<'a, S: Members, M>(
     relation: Link<S, E, M>,
     rows: impl IntoIterator<Item = &'a (impl Row<Of = S> + 'a)>,
