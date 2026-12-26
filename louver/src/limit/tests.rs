@@ -14,6 +14,7 @@ fn limits() -> Vec<Limit> {
     OperandBytes,
     NumberBytes,
     Bytes,
+    KeyBytes,
     Pattern,
     Steps,
     Joins,
@@ -24,7 +25,7 @@ fn limits() -> Vec<Limit> {
   for limit in &all {
     match limit {
       Nodes | Depth | Scopes | Work | Items | Operands | OperandBytes | NumberBytes | Bytes
-      | Pattern | Steps | Joins | SortKeys | PageSize | Token => {}
+      | KeyBytes | Pattern | Steps | Joins | SortKeys | PageSize | Token => {}
     }
   }
   all
@@ -59,15 +60,15 @@ fn a_client_gets_these_numbers_where_a_service_says_nothing() {
   assert_eq!(
     said,
     [
-      128, 8, 3, 2_000, 100, 500, 1_024, 1_024, 16_384, 256, 8, 4, 3, 100, 1_024
+      128, 8, 3, 2_000, 100, 500, 1_024, 1_024, 16_384, 16_384, 256, 8, 4, 3, 100, 1_024
     ]
   );
   let caps: Vec<_> = limits().iter().map(|l| l.cap()).collect();
   assert_eq!(
     caps,
     [
-      10_000, 32, 8, 1_000_000, 65_536, 100_000, 1_048_576, 8_192, 16_777_216, 4_096, 8, 32, 8,
-      10_000, 65_536
+      10_000, 32, 8, 1_000_000, 65_536, 100_000, 1_048_576, 8_192, 16_777_216, 16_777_216, 4_096,
+      8, 32, 8, 10_000, 65_536
     ]
   );
 }

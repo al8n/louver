@@ -860,13 +860,30 @@ fn a_key_without_a_stored_form_is_said_before_the_memory() {
     let made = Heap::metered(&few, || Request::targets(Issue::ALIKE, [&issue]));
     (few.refused() > 0, format!("{made:?}"))
   });
-  // the members are asked for first, and then the key is looked at
+  // the members are asked for first, and for a key that is refused nothing is
   assert_eq!(said[0], (true, "Request(OutOfMemory)".into()));
-  assert!(
-    said[1].0 && !said[2].0 && said[1].1 == said[2].1,
-    "{said:?}"
-  );
+  assert!(!said[1].0 && said[1] == said[2], "{said:?}");
   assert!(said[1].1.contains("Issue.state"), "{said:?}");
+}
+
+/// Neither that part nor one after it is copied.
+#[test]
+fn a_key_that_is_too_long_is_said_before_the_memory() {
+  let room = Text("t".repeat(Limit::OperandBytes.cap() as usize + 1).leak());
+  let seat = Seat {
+    room,
+    no: 1,
+    shift: DAY,
+  };
+  let makes: [&dyn Fn() -> Request<Seat>; 2] = [&|| Request::by_id(&(room, 1)), &|| {
+    Request::by_rows([&seat])
+  }];
+  for make in makes {
+    let small = Metered::up_to(1 << 10);
+    let said = format!("{:?}", Heap::metered(&small, make));
+    assert!(said.contains("which: OperandBytes,"), "{said}");
+    assert_eq!(small.refused(), 0)
+  }
 }
 
 #[test]

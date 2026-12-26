@@ -314,7 +314,7 @@ fn held<E, A: Allocator + Clone>(r: &Request<E, A>) -> String {
   };
   let keys = r.keys.as_ref().map(|keys| {
     let values = (0..keys.len()).map(|i| keys.get(i).unwrap().map(text).collect());
-    (keys.members(), values.collect::<Vec<Vec<_>>>())
+    (keys.members(), keys.bytes, values.collect::<Vec<Vec<_>>>())
   });
   let tokens = [&r.after, &r.before].map(|token| token.as_deref());
   let with: Vec<_> = r.with.iter().map(|member| member.at).collect();
@@ -360,8 +360,127 @@ fn a_row_that_is_not_as_its_type_says_names_no_rows() {
   assert_eq!(named(Request::targets(Strange::SAME, &rows)).len(), 0);
   // a part that names no member of its type meets nothing either
   let nowhere = Strange::OF.at().then(Steps::one(Hop::Member(9)));
-  let said = spread(Meta::of::<Strange>(), nowhere, Cell::Null, &mut vec![]);
+  let mut list = KeyList::new(Meta::of::<Strange>(), [Strange::NO.at()], Global).unwrap();
+  let said = spread(
+    Meta::of::<Strange>(),
+    nowhere,
+    Cell::Null,
+    &mut list,
+    Sum::Now,
+  );
+  assert_eq!((said, list.len()), (Ok(false), 0));
+}
+
+/// Nothing is asked of a part that comes after a null, whoever names the key.
+#[test]
+fn a_key_with_a_null_in_it_is_left_out_whatever_its_other_parts_are() {
+  let word = |n, state| Word {
+    of: Loose { n: Shaky(n) },
+    size: Size(state),
+    ..Word::default()
+  };
+  let key = |w: &Word| (w.of.clone(), w.size.clone(), w.text.clone());
+  let (null, unknown) = (word(-1, State::Other(7)), word(1, State::Other(7)));
+  assert_eq!(named(Request::<Word>::by_ids(&[key(&null)])).len(), 0);
+  assert_eq!(named(Request::targets(Word::SAME, [&null])).len(), 0);
+  let field = |at| FieldPath::new(Meta::of::<Word>(), at);
+  let why = |r: Request<Word>| r.asked.err();
+  let no = NullRejection::new(field(Word::OF.at()), Some(Ask::In));
+  assert_eq!(why(Request::by_rows([&null])), Some(Rejection::Null(no)));
+  // where no null stands before it, a value without a stored form refuses all three
+  let no = UnstorableRejection::new(field(Word::SIZE.at()), "state", None);
+  for r in [
+    Request::<Word>::by_ids(&[key(&unknown)]),
+    Request::targets(Word::SAME, [&unknown]),
+    Request::by_rows([&unknown]),
+  ] {
+    assert_eq!(why(r), Some(Rejection::Unstorable(no)))
+  }
+  // a part that came before the null is not counted any more
+  let list = named(Request::<Strange>::by_ids(&[(
+    5,
+    Loose { n: Shaky(-1) },
+    5,
+  )]));
+  assert_eq!((list.len(), list.bytes), (0, 0));
+  // inside one part too
+  let (user, home) = (Meta::of::<User>(), User::HOME.at());
+  let place = Place {
+    state: Some(State::Other(7)),
+    ..Place::default()
+  };
+  let mut list = KeyList::new(user, [home], Global).unwrap();
+  let said = spread(user, home, Cell::Row(&place), &mut list, Sum::Now);
   assert_eq!(said, Ok(false));
+}
+
+/// More limbs than a number may have.
+struct Long;
+
+impl crate::Limbs for Long {
+  fn negative(&self) -> bool {
+    false
+  }
+
+  fn limbs(&self) -> usize {
+    Limit::NumberBytes.cap() as usize / 8 + 1
+  }
+
+  fn limb(&self, _: usize) -> u64 {
+    7
+  }
+}
+
+#[test]
+fn the_keys_of_a_request_are_held_to_their_bytes() {
+  let (issue, no) = (Meta::of::<Issue>(), Issue::NO.at());
+  let mut list = KeyList::new(issue, [no], Global).unwrap();
+  let long = Cell::Value(ValueRef::Number(crate::Number::wide(&Long)));
+  let said = spread(issue, no, long, &mut list, Sum::Now);
+  assert_eq!(said, Err(Rejection::over(Limit::NumberBytes)));
+  let part = Limit::OperandBytes.cap() as usize;
+  let all = Limit::KeyBytes.cap() as usize;
+  // a number and an enum by its name stand before each text
+  let word = |n: usize, len: usize| {
+    let end = format!("{n}");
+    Word {
+      of: Loose { n: Shaky(0) },
+      size: Size::default(),
+      text: "t".repeat(len - end.len()) + &end,
+      ..Word::default()
+    }
+  };
+  let bytes = |r: Request<Word>| r.asked.map(|asked| asked.keys.unwrap().bytes);
+  let key = |w: &Word| (w.of.clone(), w.size.clone(), w.text.clone());
+  let beside = bytes(Request::by_rows([&word(1, 1)])).unwrap() - 1;
+  let three = |rows: &[Word]| {
+    let keys: Vec<_> = rows.iter().map(key).collect();
+    [
+      bytes(Request::by_ids(&keys)),
+      bytes(Request::by_rows(rows)),
+      bytes(Request::targets(Word::SAME, rows)),
+    ]
+  };
+  // each part
+  assert_eq!(three(&[word(1, part)]), [Ok(part + beside); 3]);
+  let over = Err(Rejection::over(Limit::OperandBytes));
+  assert_eq!(three(&[word(1, part + 1)]), [over; 3]);
+  // and their sum
+  let len = all / 16 - beside;
+  let mut rows: Vec<_> = (0..16).map(|n| word(n, len)).collect();
+  assert_eq!(three(&rows), [Ok(all); 3]);
+  let over = Err(Rejection::over(Limit::KeyBytes));
+  rows.push(word(16, 2));
+  assert_eq!(three(&rows), [over; 3]);
+  rows[15].text.pop();
+  assert_eq!(three(&rows), [over; 3]);
+  // of rows that name one, it is what is kept
+  let text = |n| word(n, part);
+  let twice: Vec<_> = (0..64).map(|n| text(n % 16)).collect();
+  assert_eq!(bytes(Request::targets(Word::ALIKE, &twice)), Ok(all));
+  let last = text(16);
+  let more = Request::targets(Word::ALIKE, twice.iter().chain([&last]));
+  assert_eq!(bytes(more), over);
 }
 
 #[test]
@@ -402,7 +521,7 @@ fn what_a_request_is_made_of_has_not_grown() {
     size_of::<Request<Issue>>(),
     size_of::<crate::plan::Plan>(),
   ];
-  let most = [18, 416, 56, 264, 464];
+  let most = [18, 416, 56, 272, 472];
   assert!(
     sizes.iter().zip(most).all(|(n, most)| *n <= most),
     "{sizes:?}"
