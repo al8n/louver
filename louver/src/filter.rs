@@ -130,6 +130,13 @@ pub(crate) fn cap(n: usize, limit: Limit) -> Result<(), Over> {
   }
 }
 
+/// Counts on from `n`, where the memory ended at the last of those: too many are too many whatever
+/// memory there is. It reads one past the cap at most.
+pub(crate) fn counted(rest: impl Iterator, n: usize, limit: Limit) -> Result<(), Over> {
+  let most = (limit.cap() as usize + 1).saturating_sub(n);
+  cap(n + rest.take(most).count(), limit)
+}
+
 /// How many bytes that has, if it may be an operand. It is asked before the value is copied, and
 /// before it is compared with another: both are work that grows with it.
 pub(crate) fn measured(v: ValueRef<'_>) -> Result<usize, Over> {
@@ -363,7 +370,7 @@ impl<A: Allocator + Clone> RawFilter<A> {
     negated: bool,
     alloc: A,
   ) -> Self {
-    let of = of.into_iter();
+    let (mut of, mut n) = (of.into_iter(), 0);
     let test = TestSaid {
       negated,
       folded,
@@ -373,14 +380,21 @@ impl<A: Allocator + Clone> RawFilter<A> {
       let least = of.size_hint().0;
       cap(least, Limit::Items)?;
       // a single one is measured before anything is asked for
-      if least > 1 {
-        out.operands.room(least)?
+      let room = match least {
+        0 | 1 => Ok(()),
+        _ => out.operands.room(least).map_err(Over::from),
+      };
+      let done = room.and_then(|()| {
+        of.try_for_each(|v| {
+          n += 1;
+          cap(n, Limit::Items)?;
+          out.give::<S>(&v, folded)
+        })
+      });
+      if let Err(Over::Memory) = done {
+        counted(of, n, Limit::Items)?
       }
-      for (v, n) in of.zip(1..) {
-        cap(n, Limit::Items)?;
-        out.give::<S>(&v, folded)?
-      }
-      Ok(())
+      done
     })
   }
 
@@ -458,12 +472,17 @@ impl<A: Allocator + Clone> RawFilter<A> {
         cap(n, Limit::Nodes)?;
         out.take(f, any)
       }) {
-        // another may hold a limit, and of two reasons that one is said. So the word does not
-        // follow from the order of the filters. The cap on nodes ends the search
+        // another may hold a limit, or they are too many, and of two reasons a limit is said. So the
+        // word does not follow from the order of the filters
         Err(Over::Memory) => {
-          let rest = of.take(Limit::Nodes.cap() as usize);
-          let whys = rest.filter_map(|f| f.0.err());
-          return Err(whys.fold(Over::Memory, Over::or));
+          let mut why = Over::Memory;
+          let rest = of.inspect(|f| {
+            if let Err(over) = f.0 {
+              why = why.or(over)
+            }
+          });
+          let many = counted(rest, n, Limit::Nodes);
+          return Err(many.err().map_or(why, |many| why.or(many)));
         }
         done => done?,
       }

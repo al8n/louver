@@ -13,6 +13,8 @@ mod tests;
 ///
 /// `Sync`, since whoever borrows a number may be held across an `.await`.
 ///
+/// The limbs lie in memory, so there are fewer of them than `usize::MAX`.
+///
 /// Its answers do not change while a number borrows it: each is asked more than once.
 pub trait Limbs: Sync {
   /// Whether it is below zero.

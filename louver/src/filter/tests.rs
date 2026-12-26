@@ -1098,9 +1098,9 @@ fn of_two_reasons_a_filter_holds_the_limit() {
   ] {
     assert_eq!(why(&f), Some(memory))
   }
-  // the search for a limit has an end
+  // the search for a limit has an end, and finds one there: they are too many
   let endless = core::iter::repeat_with(|| over(memory));
-  assert_eq!(why(&Filter::any(endless)), Some(memory));
+  assert_eq!(why(&Filter::any(endless)), Some(Over::Limit(Limit::Nodes)));
 }
 
 #[test]

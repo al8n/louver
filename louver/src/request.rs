@@ -2,7 +2,7 @@
 use crate::{
   Ask, Cell, Entity, FieldPath, Filter, KeyPaths, Limit, Link, MemberMeta, Members, Meta,
   OutOfMemory, Path, Rejection, Row, Scalar, Steps, ValueRef,
-  filter::{Made, Over, cap, measured},
+  filter::{Made, Over, cap, counted, measured},
   memory::{Room, copied},
   meta::leaves,
   operand::Operand,
@@ -655,21 +655,28 @@ impl<E: Entity, A: Allocator + Clone> Request<E, A> {
     alloc: A,
     parts: impl Fn(T, &'static Meta, &mut KeyList<A>) -> Result<bool, Rejection>,
   ) -> Self {
-    let (of, keys) = (Meta::of::<E>(), keys.into_iter());
-    let list = |alloc| {
+    let (of, mut keys, mut n) = (Meta::of::<E>(), keys.into_iter(), 0);
+    let mut list = |alloc| {
       let least = keys.size_hint().0;
       cap(least, Limit::Items)?;
       let mut list = KeyList::new(of, of.key().iter().copied(), alloc)?;
       if least > 1 {
         list.values.room(least.saturating_mul(list.parts()))?
       }
-      for (key, n) in keys.zip(1..) {
+      for key in keys.by_ref() {
+        n += 1;
         cap(n, Limit::Items)?;
         list.add(|list| parts(key, of, list))?
       }
       Ok(list)
     };
-    Self::named(list(alloc.clone()), alloc)
+    let mut list = list(alloc.clone());
+    if let Err(Rejection::OutOfMemory) = list
+      && let Err(over) = counted(keys, n, Limit::Items)
+    {
+      list = Err(over.into())
+    }
+    Self::named(list, alloc)
   }
 
   /// The rows to which a relation leads from these, asked for in that memory: each once, and none

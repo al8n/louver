@@ -1008,3 +1008,64 @@ fn a_number_takes_room_for_its_value_alone() {
   assert!(matches!(made, (Ok(_), Ok(Fit::Between(_)))), "{made:?}");
   assert_eq!(small.refused(), 0);
 }
+
+/// Says the limit where the memory ends at the first of too many, which do not say how many they
+/// are, and reads one past the cap.
+fn counted_on<T: Debug, V>(
+  limit: Limit,
+  one: impl Fn() -> V,
+  make: impl FnOnce(&mut dyn Iterator<Item = V>) -> T,
+) {
+  let mut read = 0;
+  let mut each = std::iter::from_fn(|| {
+    read += 1;
+    Some(one())
+  });
+  assert!(over(limit, || make(&mut each)) > 0);
+  assert_eq!(read, limit.cap() + 1, "{limit:?}");
+}
+
+#[test]
+fn too_many_filters_are_counted_where_the_memory_ends() {
+  counted_on(Limit::Nodes, one, |each| Filter::all(each));
+  counted_on(Limit::Nodes, one, |each| Filter::any(each));
+  // so many without room are not too many
+  let none = Metered::granting(0);
+  let most = Limit::Nodes.cap() as usize;
+  let made = Heap::metered(&none, || {
+    Filter::all(std::iter::repeat_with(one).take(most))
+  });
+  assert_eq!(format!("{made:?}"), "[no memory was left]");
+}
+
+#[test]
+fn too_many_items_are_counted_where_the_memory_ends() {
+  counted_on(Limit::Items, || LONG, |each| Issue::TITLE.is_in(each));
+  counted_on(
+    Limit::Items,
+    || LONG,
+    |each| Issue::TITLE.ascii_ci().not_in(each),
+  );
+  // two that it says, for which there is no room, and more that it does not
+  counted_on(
+    Limit::Items,
+    || LONG,
+    |each| Issue::TITLE.is_in([LONG, LONG].into_iter().chain(each.skip(2))),
+  );
+}
+
+#[test]
+fn too_many_keys_are_counted_where_the_memory_ends() {
+  let seat = Seat {
+    room: LONG,
+    no: 1,
+    shift: DAY,
+  };
+  let key = (LONG, 1);
+  counted_on(Limit::Items, || &key, |each| Request::<Seat>::by_ids(each));
+  counted_on(
+    Limit::Items,
+    || &seat,
+    |each| Request::<Seat>::by_rows(each),
+  );
+}
