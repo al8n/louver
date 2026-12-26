@@ -79,3 +79,15 @@ fn a_walk_says_so_where_it_cannot_note_every_type() {
   assert_eq!(Meta::of::<Note>().any_within(none), Some(false));
   assert!(asked.get() < 9);
 }
+
+/// Where a catch-all holds names, that text is one of them. Where it holds numbers, it stands for
+/// one that has no name.
+#[test]
+fn a_name_that_a_catch_all_holds_has_a_form() {
+  use crate::{ValueRef, enums::NO_NAME, fixture::new};
+  let said = |m: MemberMeta| m.lacks_form(ValueRef::Text(NO_NAME));
+  let held = Path::<Issue, new::HeldName>::new(0).named("held");
+  assert_eq!(said(held), None);
+  let state = Path::<Issue, State>::new(0).named("state");
+  assert_eq!(said(state), Some("state"));
+}

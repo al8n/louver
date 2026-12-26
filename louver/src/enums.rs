@@ -46,7 +46,8 @@ pub struct EnumMeta {
   /// Whether it has a catch-all.
   #[view(get(rename = is_open))]
   open: bool,
-  #[view(skip(get))]
+  /// Whether that holds any name.
+  #[view(get(rename = holds_names, vis = pub(crate), attrs(cfg(any(feature = "std", feature = "alloc")))))]
   free: bool,
   /// Its values, in the order of the type.
   values: &'static [EnumValue],
@@ -205,8 +206,9 @@ impl fmt::Debug for Held<'_> {
   }
 }
 
-/// The text of a value without a stored form, in memory: no name is it, so such a value differs
-/// from every other.
+/// The text of a value without a stored form, in memory: no value has that name, so such a value
+/// differs from every other. Only a number in a catch-all has no form; where a catch-all holds
+/// names, this is a name like any other.
 pub const NO_NAME: &str = "\0";
 
 /// A type that a catch-all may hold.
